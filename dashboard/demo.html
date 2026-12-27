@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dargy — Interactive Prototype Demo</title>
+  <style>
+    /* Dargy Design Tokens — matching dashboard/src/app.css */
+    :root {
+      --bg: #080a0f;
+      --surface: #141923;
+      --surface-2: #1c2433;
+      --surface-3: #242f42;
+      --border: #3a4861;
+      --border-strong: #64789c;
+      --text: #f8fafc;
+      --text-2: #d6e0ec;
+      --muted: #a5b4c9;
+      --accent: #38bdf8;
+      --accent-hover: #7dd3fc;
+      --accent-soft: rgba(56, 189, 248, 0.16);
+      --accent-fg: #041e2e;
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.16);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.16);
+      --err: #f87171;
+      --err-soft: rgba(248, 113, 113, 0.16);
+      --chroma: #00b140;
+      --radius-lg: 10px;
+      --radius-sm: 6px;
+      --bar-h: 72px;
+    }
+
+    [data-theme="light"] {
+      --bg: #e2e8f0;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --surface-3: #e2e8f0;
+      --border: #94a3b8;
+      --border-strong: #64748b;
+      --text: #090d16;
+      --text-2: #1e293b;
+      --muted: #475569;
+      --accent: #0369a1;
+      --accent-hover: #075985;
+      --accent-soft: #e0f2fe;
+      --accent-fg: #ffffff;
+      --ok: #047857;
+      --ok-soft: #d1fae5;
+      --warn: #92400e;
+      --warn-soft: #fef3c7;
+      --err: #b91c1c;
+      --err-soft: #fee2e2;
+    }
+
+    * { box-sizing: border-box; }
+    html { font-size: 16px; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+      min-height: 100vh;
+      padding-bottom: var(--bar-h);
+    }
+
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .hidden { display: none !important; }
+    .muted { color: var(--text-2); }
+    .small { font-size: .85rem; }
+    .xs { font-size: .78rem; }
+    .flex-1 { flex: 1; }
+    .row-gap { display: flex; gap: .55rem; flex-wrap: wrap; align-items: center; }
+
+    /* Intro Stage (Step 0 — before 1st button click) */
+    .intro-stage {
+      min-height: calc(100vh - var(--bar-h));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem 1.5rem;
+      text-align: center;
+    }
+    .intro-card {
+      max-width: 560px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 2.5rem 2.2rem;
+    }
+    .intro-mark {
+      width: 60px;
+      height: 60px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      display: grid;
+      place-items: center;
+      margin: 0 auto 1.25rem;
+    }
+    .intro-mark svg { width: 32px; height: 32px; }
+    .intro-title {
+      margin: 0;
+      font-size: 1.9rem;
+      font-weight: 800;
+      letter-spacing: -.025em;
+    }
+    .intro-sub {
+      margin: .6rem auto 0;
+      color: var(--text-2);
+      font-size: .98rem;
+      max-width: 44ch;
+    }
+    .intro-steps {
+      margin: 1.6rem 0 0;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: .65rem;
+      text-align: left;
+    }
+    .intro-step {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: .7rem .8rem;
+    }
+    .intro-step-num {
+      font-size: .72rem;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    .intro-step-text {
+      font-size: .82rem;
+      color: var(--text);
+      font-weight: 600;
+      margin-top: .2rem;
+      line-height: 1.3;
+    }
+
+    /* App Shell (Steps 1–3) */
+    .app-shell {
+      display: flex;
+      min-height: calc(100vh - var(--bar-h));
+      animation: fadeIn .28s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 240px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: calc(100vh - var(--bar-h));
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 1.1rem .85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.1rem;
+    }
+    .brand { display: flex; align-items: center; gap: .7rem; padding: 0 .25rem; }
+    .brand-mark {
+      width: 36px; height: 36px; border-radius: var(--radius-sm);
+      background: var(--accent); color: var(--accent-fg);
+      display: grid; place-items: center; flex-shrink: 0;
+    }
+    .brand-mark svg { width: 20px; height: 20px; }
+    .brand-title { font-weight: 700; font-size: 1.05rem; color: var(--text); letter-spacing: -.01em; }
+    .brand-sub { font-size: .78rem; color: var(--text-2); }
+
+    .nav { display: flex; flex-direction: column; gap: .25rem; flex: 1; }
+    .nav-btn {
+      display: flex; align-items: center; gap: .65rem;
+      text-align: left; background: transparent;
+      border: 1px solid transparent; color: var(--text-2);
+      padding: .6rem .75rem; border-radius: var(--radius-sm);
+      cursor: pointer; font-size: .9rem; font-weight: 500;
+      transition: background .12s, color .12s, border-color .12s;
+    }
+    .nav-btn svg { width: 17px; height: 17px; flex-shrink: 0; }
+    .nav-btn span:first-of-type { flex: 1; }
+    .nav-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .nav-btn.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-weight: 700;
+    }
+
+    .sidebar-footer {
+      border-top: 1px solid var(--border);
+      padding-top: .85rem;
+      display: flex;
+      flex-direction: column;
+      gap: .55rem;
+    }
+    .status-chip {
+      display: flex; align-items: center; gap: .6rem;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: .5rem .65rem;
+    }
+    .status-chip-title { font-size: .82rem; font-weight: 600; color: var(--text); line-height: 1.25; }
+    .status-chip-sub { font-size: .75rem; color: var(--text-2); }
+    .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); flex-shrink: 0; }
+
+    /* Header & Main */
+    .content-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: .8rem 1.4rem;
+      display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
+    }
+    .page-title { margin: 0; font-size: 1.18rem; font-weight: 700; color: var(--text); line-height: 1.2; }
+    .page-subtitle { margin: .15rem 0 0; font-size: .82rem; color: var(--text-2); }
+    .topbar-meta { display: flex; gap: .45rem; flex-wrap: wrap; }
+    .topbar-brand {
+      display: none;
+      width: 30px; height: 30px; border-radius: var(--radius-sm);
+      background: var(--accent); color: var(--accent-fg);
+      place-items: center; flex-shrink: 0;
+    }
+    .topbar-brand svg { width: 17px; height: 17px; }
+    .mobile-menu { display: none; }
+    .main { padding: 1.25rem 1.4rem; max-width: 1380px; width: 100%; }
+
+    /* Panels & Readout Strip */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 1.1rem 1.2rem;
+    }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: .75rem; margin-bottom: .9rem;
+    }
+    .panel h2, .panel h3 { margin: 0; font-size: 1.02rem; font-weight: 700; color: var(--text); }
+
+    .readout-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      margin-bottom: 1rem;
+    }
+    .readout-cell {
+      padding: .95rem 1.15rem;
+      border-right: 1px solid var(--border);
+      transition: background .25s ease;
+    }
+    .readout-cell:last-child { border-right: none; }
+    .readout-cell.pulse { background: var(--accent-soft); }
+    .readout-label { font-size: .8rem; font-weight: 600; color: var(--text-2); }
+    .readout-val { font-size: 1.72rem; font-weight: 700; color: var(--text); margin-top: .18rem; line-height: 1.15; letter-spacing: -.02em; }
+    .readout-sub { font-size: .79rem; color: var(--muted); margin-top: .22rem; }
+
+    .grid-2 { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    .grid-overview { display: grid; gap: 1rem; grid-template-columns: 1.45fr 1fr; align-items: stretch; }
+    .grid-overview > .panel { display: flex; flex-direction: column; }
+
+    /* Drawer Hero & Chroma Green Screen Placeholder */
+    .drawer-split { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.1rem; align-items: start; }
+    .cam-wrap { display: flex; flex-direction: column; gap: .42rem; }
+    .cam-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: var(--chroma);
+      border-radius: var(--radius-sm);
+      border: 2px solid #008f33;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      user-select: none;
+    }
+    .cam-box.clean-key {
+      border-color: var(--chroma);
+      border-radius: 2px;
+    }
+    .chroma-guides {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: grid;
+      place-items: center;
+      transition: opacity .15s ease;
+    }
+    .cam-box.clean-key .chroma-guides { opacity: 0; }
+    .corner {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-color: rgba(255, 255, 255, 0.85);
+      border-style: solid;
+    }
+    .corner.tl { top: 12px; left: 12px; border-width: 2px 0 0 2px; }
+    .corner.tr { top: 12px; right: 12px; border-width: 2px 2px 0 0; }
+    .corner.bl { bottom: 12px; left: 12px; border-width: 0 0 2px 2px; }
+    .corner.br { bottom: 12px; right: 12px; border-width: 0 2px 2px 0; }
+    .chroma-label {
+      text-align: center;
+      color: #ffffff;
+      background: rgba(0, 72, 26, 0.42);
+      border: 1px dashed rgba(255, 255, 255, 0.65);
+      border-radius: 6px;
+      padding: .45rem .8rem;
+    }
+    .chroma-label-title {
+      font-size: .78rem;
+      font-weight: 800;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .chroma-label-sub {
+      font-size: .74rem;
+      opacity: .92;
+      margin-top: .12rem;
+    }
+    .cam-box.standby {
+      background: var(--surface-2);
+      border: 2px dashed var(--warn);
+      border-radius: var(--radius-sm);
+    }
+    .standby-screen {
+      text-align: center;
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: .45rem;
+    }
+    .standby-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      border: 1px solid var(--warn);
+      color: var(--warn);
+      display: grid;
+      place-items: center;
+      animation: standbyPulse 1.8s ease-in-out infinite;
+    }
+    .standby-icon svg { width: 22px; height: 22px; }
+    .standby-title {
+      font-size: .92rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .standby-sub {
+      font-size: .78rem;
+      color: var(--muted);
+      max-width: 28ch;
+    }
+    @keyframes standbyPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.06); opacity: .72; }
+    }
+    .cam-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      font-size: .76rem;
+      color: var(--muted);
+    }
+    .link-btn {
+      background: none; border: none; padding: 0; font: inherit;
+      color: var(--accent); font-weight: 600; text-decoration: underline; cursor: pointer;
+    }
+
+    .quick-items { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+    .quick-items-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: .5rem; }
+    .quick-list { display: flex; flex-direction: column; }
+    .quick-row {
+      display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+      padding: .52rem 0; border-bottom: 1px solid var(--border); font-size: .86rem;
+      animation: fadeIn .24s ease-out;
+    }
+    .quick-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .quick-row-name { display: flex; align-items: center; gap: .48rem; min-width: 0; }
+    .quick-row-meta { display: flex; align-items: center; gap: .65rem; flex-shrink: 0; }
+    .status-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); flex-shrink: 0; }
+
+    .inset-box {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: .95rem; margin-bottom: .85rem;
+    }
+    .stat-pair { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin: .65rem 0; }
+    .stat-mini {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: .55rem .7rem;
+    }
+    .stat-mini-val { font-size: 1.12rem; font-weight: 700; color: var(--text); margin-top: .12rem; }
+
+    .progress { height: 9px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border); overflow: hidden; }
+    .progress > div { height: 100%; background: var(--ok); border-radius: 999px; transition: width .3s ease; }
+
+    /* Badges & Buttons */
+    .badge {
+      display: inline-flex; align-items: center; gap: .3rem;
+      padding: .24rem .62rem; border-radius: 999px;
+      font-size: .76rem; font-weight: 700;
+      border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text);
+    }
+    .badge-ok { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+    .badge-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+    .badge-err { border-color: var(--err); color: var(--err); background: var(--err-soft); }
+    .badge-info { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    .btn, .btn-ghost {
+      display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+      padding: .5rem .9rem; border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      cursor: pointer; font-size: .86rem; font-weight: 600;
+      transition: background .12s, border-color .12s, transform .08s;
+    }
+    .btn { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    .btn:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn:active { transform: translateY(1px); }
+    .btn-ghost { background: var(--surface-2); color: var(--text); }
+    .btn-ghost:hover { background: var(--surface-3); border-color: var(--text-2); }
+    .btn-sm { padding: .36rem .7rem; font-size: .8rem; }
+
+    .empty-box {
+      padding: 1.45rem 1rem; text-align: center; color: var(--text-2);
+      border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); font-size: .86rem;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+    th, td { text-align: left; padding: .68rem .7rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--text-2); font-size: .8rem; font-weight: 700; background: var(--surface-2); }
+
+    /* Timeline */
+    .timeline { display: flex; flex-direction: column; }
+    .timeline-item {
+      border-left: 3px solid var(--accent);
+      padding: .62rem .85rem;
+      border-bottom: 1px solid var(--border);
+      animation: fadeIn .22s ease-out;
+    }
+    .timeline-item:last-child { border-bottom: none; }
+    .timeline-item.warn { border-left-color: var(--warn); }
+    .timeline-item.ok { border-left-color: var(--ok); }
+    .timeline-item.err { border-left-color: var(--err); }
+
+    /* Toast */
+    .toast-stack {
+      position: fixed;
+      right: 1rem;
+      bottom: calc(var(--bar-h) + .85rem);
+      display: flex;
+      flex-direction: column;
+      gap: .45rem;
+      z-index: 70;
+      max-width: 340px;
+    }
+    .toast {
+      background: var(--surface);
+      border: 2px solid var(--accent);
+      color: var(--text);
+      padding: .62rem .9rem;
+      border-radius: var(--radius-sm);
+      font-size: .84rem;
+      font-weight: 600;
+      animation: fadeIn .18s ease-out;
+    }
+    .toast.ok { border-color: var(--ok); }
+
+    /* Bottom Demo Control Bar */
+    .demo-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: var(--bar-h);
+      background: var(--surface);
+      border-top: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1rem;
+      padding: 0 1.2rem;
+      z-index: 60;
+    }
+    .demo-dots {
+      display: flex;
+      align-items: center;
+      gap: .42rem;
+    }
+    .demo-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      border: 1px solid var(--border-strong);
+      transition: background .2s, transform .2s, border-color .2s;
+    }
+    .demo-dot.done {
+      background: var(--ok);
+      border-color: var(--ok);
+    }
+    .demo-dot.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      transform: scale(1.2);
+    }
+    .demo-btn {
+      min-width: 200px;
+      padding: .68rem 1.4rem;
+      font-size: .95rem;
+      font-weight: 700;
+      border-radius: 8px;
+    }
+    .demo-step-label {
+      font-size: .82rem;
+      color: var(--text-2);
+      font-weight: 600;
+      min-width: 145px;
+      text-align: right;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+    /* Vertical / Portrait video layout — fits everything cleanly above the fold */
+    @media (max-width: 960px), (orientation: portrait) {
+      :root { --bar-h: 62px; }
+      .sidebar {
+        position: fixed;
+        left: -260px;
+        top: 0;
+        bottom: var(--bar-h);
+        height: auto;
+        z-index: 50;
+        transition: left .18s ease;
+        box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+      }
+      .sidebar.open {
+        left: 0;
+        box-shadow: 16px 0 40px rgba(0, 0, 0, .55);
+      }
+      .topbar {
+        padding: .62rem .9rem;
+        gap: .45rem;
+      }
+      .topbar-brand { display: grid; }
+      .mobile-menu { display: inline-flex; padding: .32rem .58rem; font-size: .78rem; }
+      .page-title { font-size: 1.05rem; }
+      .page-subtitle { display: none; }
+      .topbar-meta { gap: .32rem; }
+      .topbar-meta .badge { font-size: .72rem; padding: .18rem .5rem; }
+      .topbar-meta .badge-host { display: none; }
+
+      .main {
+        padding: .7rem .8rem;
+        max-width: 100%;
+      }
+
+      /* Sleek 3-up telemetry strip (hides Controller host noise on vertical video) */
+      .readout-strip {
+        grid-template-columns: repeat(3, 1fr);
+        margin-bottom: .7rem;
+      }
+      .readout-cell {
+        padding: .58rem .72rem;
+        border-right: 1px solid var(--border);
+        border-bottom: none;
+      }
+      .readout-cell:nth-child(3) { border-right: none; }
+      .readout-cell:nth-child(4) { display: none; }
+      .readout-label { font-size: .7rem; }
+      .readout-val { font-size: 1.28rem; margin-top: .1rem; }
+      .readout-sub { font-size: .68rem; margin-top: .12rem; }
+
+      /* Stacked compact panels so green screen + item card + contents fit in 1 frame */
+      .grid-overview {
+        grid-template-columns: 1fr;
+        gap: .7rem;
+      }
+      .panel {
+        padding: .75rem .85rem;
+      }
+      .panel-head {
+        margin-bottom: .55rem;
+        gap: .5rem;
+      }
+      .panel h2 { font-size: .95rem; }
+      .drawer-split {
+        grid-template-columns: 1fr;
+        gap: .65rem;
+      }
+      .cam-box {
+        aspect-ratio: 16 / 9;
+        max-height: 28vh;
+      }
+      .cam-box.standby {
+      background: var(--surface-2);
+      border: 2px dashed var(--warn);
+      border-radius: var(--radius-sm);
+    }
+    .standby-screen {
+      text-align: center;
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: .45rem;
+    }
+    .standby-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      border: 1px solid var(--warn);
+      color: var(--warn);
+      display: grid;
+      place-items: center;
+      animation: standbyPulse 1.8s ease-in-out infinite;
+    }
+    .standby-icon svg { width: 22px; height: 22px; }
+    .standby-title {
+      font-size: .92rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .standby-sub {
+      font-size: .78rem;
+      color: var(--muted);
+      max-width: 28ch;
+    }
+    @keyframes standbyPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.06); opacity: .72; }
+    }
+    .cam-caption { font-size: .72rem; }
+      .inset-box {
+        padding: .68rem .75rem;
+        margin-bottom: 0;
+      }
+      .stat-pair {
+        gap: .45rem;
+        margin: .45rem 0;
+      }
+      .stat-mini {
+        padding: .38rem .55rem;
+      }
+      .stat-mini-val { font-size: 1rem; margin-top: .06rem; }
+      .quick-items {
+        margin-top: .65rem;
+        padding-top: .55rem;
+      }
+      .quick-items-head { margin-bottom: .3rem; }
+      .quick-row { padding: .36rem 0; font-size: .8rem; }
+      .timeline-item { padding: .44rem .65rem; }
+      .timeline-item .small { font-size: .78rem; margin-top: .18rem; }
+      .timeline-item:nth-child(n+4) { display: none; }
+
+      .intro-steps { grid-template-columns: 1fr; }
+      .demo-bar { gap: .65rem; padding: 0 .8rem; }
+      .demo-btn { min-width: 155px; padding: .54rem 1.1rem; font-size: .9rem; }
+      .demo-step-label { min-width: auto; font-size: .75rem; }
+    }
+    @media (max-width: 460px) {
+      .demo-step-label { display: none; }
+      .readout-val { font-size: 1.12rem; }
+      .topbar-meta .badge-ctrl { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Step 0: Initial Showcase Stage -->
+  <section id="intro-stage" class="intro-stage" aria-label="Prototype showcase start">
+    <div class="intro-card">
+      <div class="intro-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <path d="M3 10h18M9 14h6"/>
+        </svg>
+      </div>
+      <h1 class="intro-title">Dargy Prototype</h1>
+      <p class="intro-sub">Interactive demo showcasing real-time drawer sensing, automatic item detection, and inventory updates.</p>
+      <div class="intro-steps">
+        <div class="intro-step">
+          <div class="intro-step-num">Step 1</div>
+          <div class="intro-step-text">Empty drawer &amp; camera view</div>
+        </div>
+        <div class="intro-step">
+          <div class="intro-step-num">Step 2–3</div>
+          <div class="intro-step-text">Drawer opens → 4 pens added</div>
+        </div>
+        <div class="intro-step">
+          <div class="intro-step-num">Step 4–5</div>
+          <div class="intro-step-text">Drawer opens → Panadol swapped in</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Steps 1–3: Dashboard Showcase Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d="M3 10h18M9 14h6"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Dargy</div>
+          <div class="brand-sub">Prototype Demo</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav-links" aria-label="Primary navigation">
+        <button class="nav-btn active" data-view="overview" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-btn" data-view="drawer" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M3 7l2-4h14l2 4M9 12h6"/></svg>
+          <span>Drawer</span>
+        </button>
+        <button class="nav-btn" data-view="inventory" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7l8.7 5 8.7-5M12 22V12"/></svg>
+          <span>Inventory</span>
+        </button>
+        <button class="nav-btn" data-view="camera" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          <span>Camera</span>
+        </button>
+        <button class="nav-btn" data-view="events" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>History</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-chip">
+          <span class="dot"></span>
+          <div>
+            <div class="status-chip-title">Demo Mode</div>
+            <div class="status-chip-sub">Prototype showcase</div>
+          </div>
+        </div>
+        <button class="btn-ghost btn-sm" id="theme-toggle" type="button">Light theme</button>
+      </div>
+    </aside>
+
+    <div class="content-wrap">
+      <header class="topbar">
+        <div class="row-gap">
+          <div class="topbar-brand" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M3 10h18M9 14h6"/>
+            </svg>
+          </div>
+          <button class="btn-ghost btn-sm mobile-menu" id="menu-toggle" type="button" aria-label="Open menu">Menu</button>
+          <div>
+            <h1 class="page-title" id="page-title">Overview</h1>
+            <p class="page-subtitle" id="page-subtitle">Drawer state, measured load, and recent inventory activity</p>
+          </div>
+        </div>
+        <div class="topbar-meta">
+          <span class="badge badge-ok badge-ctrl">Controller: Online</span>
+          <span class="badge badge-ok" id="drawer-badge">Drawer: Closed</span>
+          <span class="badge badge-ok">Camera: Online</span>
+        </div>
+      </header>
+
+      <main class="main">
+        <section id="view-container"></section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Fixed Bottom Demo Control Bar -->
+  <footer class="demo-bar" aria-label="Demo controls">
+    <div class="demo-dots" aria-hidden="true">
+      <span class="demo-dot" id="dot-1"></span>
+      <span class="demo-dot" id="dot-2"></span>
+      <span class="demo-dot" id="dot-3"></span>
+      <span class="demo-dot" id="dot-4"></span>
+      <span class="demo-dot" id="dot-5"></span>
+    </div>
+    <button class="btn demo-btn" id="demo-next-btn" type="button">Open Dashboard</button>
+    <div class="demo-step-label" id="demo-step-label">Ready</div>
+  </footer>
+
+  <script>
+    (function () {
+      const $ = (id) => document.getElementById(id);
+      const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+
+      const TOTAL_STEPS = 5;
+
+      const STATE = {
+        step: 0,           // 0 = intro, 1 = empty closed, 2 = open, 3 = 4 pens closed, 4 = open, 5 = panadol closed
+        view: 'overview',
+        cleanKey: false,   // false = shows subtle guides; true = 100% pure #00B140
+        displayWeight: 0,
+        pulse: false
+      };
+
+      const TITLES = {
+        overview: ['Overview', 'Drawer state, measured load, and recent inventory activity'],
+        drawer: ['Drawer controls', 'Scale telemetry, load-cell status, and camera snapshot'],
+        inventory: ['Inventory', 'Current items tracked inside the Dargy drawer'],
+        camera: ['Camera & vision', 'Green screen placeholder for live drawer footage'],
+        events: ['Activity history', 'Chronological drawer, weight, and item change log']
+      };
+
+      const PENS_ITEM = {
+        id: 'item-pens',
+        name: 'Ballpoint Pens (Blue)',
+        category: 'Stationery',
+        description: 'Medium 0.7mm office ballpoint pens',
+        quantity: 4,
+        unit_weight_g: 8.5,
+        measured_weight_g: 34.0,
+        min_threshold: 2,
+        confidence: 0.96,
+        source: 'vision + weight',
+        updated_at: 'Just now'
+      };
+
+      const PANADOL_ITEM = {
+        id: 'item-panadol',
+        name: 'Panadol (Cold & Flu)',
+        category: 'Medicine',
+        description: 'Cold & Flu relief tablet pack',
+        quantity: 1,
+        unit_weight_g: 28.5,
+        measured_weight_g: 28.5,
+        min_threshold: 1,
+        confidence: 0.94,
+        source: 'vision + weight',
+        updated_at: 'Just now'
+      };
+
+      const STEPS = {
+        1: {
+          stepLabel: 'Step 1 of 5',
+          btnLabel: 'Next Step',
+          toast: 'Dashboard opened — drawer is empty',
+          open: false,
+          doorSub: 'Load cell ready',
+          weight_g: 0.0,
+          led_on: false,
+          led_brightness: 0,
+          camLabel: 'Empty view',
+          items: [],
+          events: [
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: 'Just now', detail: 'Baseline empty drawer view captured (green screen placeholder).' },
+            { kind: 'ok', badge: 'Scale zeroed', source: 'system', time: 'Just now', detail: 'Drawer tare complete — measured weight 0.00 g.' },
+            { kind: 'info', badge: 'Controller boot', source: 'system', time: '1m ago', detail: 'Dargy prototype initialized and ready.' }
+          ]
+        },
+        2: {
+          stepLabel: 'Step 2 of 5',
+          btnLabel: 'Next Step',
+          toast: 'Drawer opened — waiting to close',
+          open: true,
+          doorSub: 'Open · awaiting close',
+          weight_g: 0.0,
+          led_on: true,
+          led_brightness: 85,
+          camLabel: 'Drawer open — empty',
+          items: [],
+          events: [
+            { kind: 'warn', badge: 'Drawer opened', source: 'reed', time: 'Just now', detail: 'MC-31 magnetic reed switch opened — LED illumination turned on (85%).' },
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: '12s ago', detail: 'Baseline empty drawer view captured (green screen placeholder).' },
+            { kind: 'ok', badge: 'Scale zeroed', source: 'system', time: '1m ago', detail: 'Drawer tare complete — measured weight 0.00 g.' },
+            { kind: 'info', badge: 'Controller boot', source: 'system', time: '2m ago', detail: 'Dargy prototype initialized and ready.' }
+          ]
+        },
+        3: {
+          stepLabel: 'Step 3 of 5',
+          btnLabel: 'Next Step',
+          toast: 'Drawer closed — 4 × Ballpoint Pens (Blue) added',
+          open: false,
+          doorSub: 'Load cell ready',
+          weight_g: 34.0,
+          led_on: true,
+          led_brightness: 85,
+          camLabel: '4× Ballpoint Pens (Blue)',
+          items: [PENS_ITEM],
+          events: [
+            { kind: 'ok', badge: 'Added stock', source: 'vision + weight', time: 'Just now', detail: 'Ballpoint Pens (Blue): qty 0 → 4 (delta +34.00 g, conf 96%).' },
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: 'Just now', detail: 'Captured drawer snapshot after door closed.' },
+            { kind: 'ok', badge: 'Drawer closed', source: 'reed', time: 'Just now', detail: 'MC-31 magnetic reed switch settled closed.' },
+            { kind: 'warn', badge: 'Drawer opened', source: 'reed', time: '6s ago', detail: 'Drawer illumination turned on (LED 85%).' },
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: '1m ago', detail: 'Baseline empty drawer view captured.' },
+            { kind: 'ok', badge: 'Scale zeroed', source: 'system', time: '2m ago', detail: 'Drawer tare complete — measured weight 0.00 g.' }
+          ]
+        },
+        4: {
+          stepLabel: 'Step 4 of 5',
+          btnLabel: 'Next Step',
+          toast: 'Drawer opened — updating contents',
+          open: true,
+          doorSub: 'Open · awaiting close',
+          weight_g: 34.0,
+          led_on: true,
+          led_brightness: 85,
+          camLabel: 'Drawer open — swapping items',
+          items: [PENS_ITEM],
+          events: [
+            { kind: 'warn', badge: 'Drawer opened', source: 'reed', time: 'Just now', detail: 'MC-31 magnetic reed switch opened — awaiting close to reconcile inventory.' },
+            { kind: 'ok', badge: 'Added stock', source: 'vision + weight', time: '18s ago', detail: 'Ballpoint Pens (Blue): qty 0 → 4 (delta +34.00 g, conf 96%).' },
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: '18s ago', detail: 'Captured drawer snapshot after door closed.' },
+            { kind: 'ok', badge: 'Drawer closed', source: 'reed', time: '19s ago', detail: 'MC-31 magnetic reed switch settled closed.' },
+            { kind: 'warn', badge: 'Drawer opened', source: 'reed', time: '25s ago', detail: 'Drawer illumination turned on (LED 85%).' }
+          ]
+        },
+        5: {
+          stepLabel: 'Step 5 of 5',
+          btnLabel: 'Restart Demo',
+          toast: 'Pens removed · Panadol (Cold & Flu) added',
+          open: false,
+          doorSub: 'Load cell ready',
+          weight_g: 28.5,
+          led_on: true,
+          led_brightness: 85,
+          camLabel: 'Panadol (Cold & Flu)',
+          items: [PANADOL_ITEM],
+          events: [
+            { kind: 'ok', badge: 'Added stock', source: 'vision + weight', time: 'Just now', detail: 'Panadol (Cold & Flu): qty 0 → 1 (delta +28.50 g, conf 94%).' },
+            { kind: 'warn', badge: 'Removed stock', source: 'vision + weight', time: 'Just now', detail: 'Ballpoint Pens (Blue): qty 4 → 0 (delta −34.00 g) — removed from drawer.' },
+            { kind: 'info', badge: 'Snapshot saved', source: 'camera', time: 'Just now', detail: 'Captured drawer snapshot after door closed.' },
+            { kind: 'ok', badge: 'Drawer closed', source: 'reed', time: 'Just now', detail: 'MC-31 magnetic reed switch settled closed.' },
+            { kind: 'warn', badge: 'Drawer opened', source: 'reed', time: '6s ago', detail: 'MC-31 magnetic reed switch opened — LED illumination turned on (85%).' },
+            { kind: 'ok', badge: 'Added stock', source: 'vision + weight', time: '1m ago', detail: 'Ballpoint Pens (Blue): qty 0 → 4 (delta +34.00 g, conf 96%).' }
+          ]
+        }
+      };
+
+      function badge(txt, kind) {
+        return `<span class="badge badge-${kind}">${esc(txt)}</span>`;
+      }
+
+      function toast(msg) {
+        const stack = $('toast-stack');
+        const el = document.createElement('div');
+        el.className = 'toast ok';
+        el.textContent = msg;
+        stack.appendChild(el);
+        setTimeout(() => el.remove(), 2800);
+      }
+
+      function renderTimeline(evts) {
+        return evts.map((e) => `
+          <div class="timeline-item ${e.kind}">
+            <div class="row-gap" style="justify-content:space-between">
+              <div class="row-gap">${badge(e.badge, e.kind)} <span class="xs muted">${esc(e.source)}</span></div>
+              <span class="xs muted">${esc(e.time)}</span>
+            </div>
+            <div class="small" style="margin-top:.3rem">${esc(e.detail)}</div>
+          </div>
+        `).join('');
+      }
+
+      function renderGreenScreen(camLabel, isOpen) {
+        if (isOpen) {
+          return `
+            <div class="cam-wrap">
+              <div class="cam-box standby" aria-label="Camera waiting for drawer to close">
+                <div class="standby-screen">
+                  <div class="standby-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                      <line x1="2" y1="2" x2="22" y2="22"/>
+                    </svg>
+                  </div>
+                  <div class="standby-title">Waiting for drawer to close…</div>
+                  <div class="standby-sub">Camera paused while the drawer is open. Capture &amp; detection will resume automatically once closed.</div>
+                </div>
+              </div>
+              <div class="cam-caption">
+                <span>Camera standby · ${esc(camLabel)}</span>
+                <span class="xs" style="color:var(--warn);font-weight:600">Paused</span>
+              </div>
+            </div>`;
+        }
+        const guideToggleText = STATE.cleanKey ? 'Show guides' : 'Clean green screen';
+        return `
+          <div class="cam-wrap">
+            <div class="cam-box ${STATE.cleanKey ? 'clean-key' : ''}" id="chroma-box" aria-label="Green screen camera placeholder: ${esc(camLabel)}">
+              <div class="chroma-guides">
+                <span class="corner tl"></span>
+                <span class="corner tr"></span>
+                <span class="corner bl"></span>
+                <span class="corner br"></span>
+                <div class="chroma-label">
+                  <div class="chroma-label-title">Green Screen Placeholder</div>
+                  <div class="chroma-label-sub">${esc(camLabel)}</div>
+                </div>
+              </div>
+            </div>
+            <div class="cam-caption">
+              <span>Chroma #00B140 · ${esc(camLabel)}</span>
+              <button type="button" class="link-btn" id="toggle-guides-btn">${guideToggleText}</button>
+            </div>
+          </div>`;
+      }
+
+      function renderOverview(data) {
+        const totalUnits = data.items.reduce((s, it) => s + it.quantity, 0);
+        const typeCount = data.items.length;
+        const active = data.items[0] || null;
+        const pulseCls = STATE.pulse ? 'pulse' : '';
+
+        const activeCardHtml = active ? `
+          <div class="row-gap" style="justify-content:space-between">
+            <span class="xs muted">Detected item</span>
+            ${badge(active.category, 'info')}
+          </div>
+          <div style="font-weight:700;font-size:1.08rem;margin:.28rem 0">${esc(active.name)}</div>
+          <div class="xs muted" style="margin-bottom:.4rem">${esc(active.description)}</div>
+          <div class="stat-pair">
+            <div class="stat-mini">
+              <div class="xs muted">Estimated count</div>
+              <div class="stat-mini-val">${active.quantity} ${active.quantity === 1 ? 'pc' : 'pcs'}</div>
+            </div>
+            <div class="stat-mini">
+              <div class="xs muted">Unit weight</div>
+              <div class="stat-mini-val">${active.unit_weight_g.toFixed(2)} g</div>
+            </div>
+          </div>
+          <div class="row-gap xs muted" style="justify-content:space-between;margin-bottom:.32rem">
+            <span>In drawer · ${esc(active.source)}</span>
+            <span>Confidence ${Math.round(active.confidence * 100)}%</span>
+          </div>
+          <div class="progress"><div style="width:${Math.round(active.confidence * 100)}%"></div></div>
+        ` : `
+          <div class="row-gap" style="justify-content:space-between;margin-bottom:.45rem">
+            <span class="xs muted">Detected item</span>
+            <span class="badge">Empty</span>
+          </div>
+          <div style="font-weight:700;font-size:1.05rem;margin-bottom:.35rem">No items in drawer</div>
+          <div class="small muted">The drawer is currently empty. Click the button below to simulate placing items inside.</div>
+          <div class="stat-pair" style="margin-top:.85rem">
+            <div class="stat-mini"><div class="xs muted">Estimated count</div><div class="stat-mini-val">0 pcs</div></div>
+            <div class="stat-mini"><div class="xs muted">Unit weight</div><div class="stat-mini-val">--</div></div>
+          </div>
+        `;
+
+        const quickListHtml = data.items.length ? data.items.map((it) => `
+          <div class="quick-row">
+            <div class="quick-row-name">
+              <span class="status-dot"></span>
+              <strong>${esc(it.name)}</strong>
+              ${badge(it.category, 'info')}
+            </div>
+            <div class="quick-row-meta">
+              <span class="muted xs">${it.measured_weight_g.toFixed(1)} g</span>
+              <strong>${it.quantity} ${it.quantity === 1 ? 'pc' : 'pcs'}</strong>
+            </div>
+          </div>
+        `).join('') : `<div class="empty-box" style="padding:1rem">Drawer is empty — no items currently stored.</div>`;
+
+        return `
+          <div class="readout-strip" aria-label="Key telemetry summary">
+            <div class="readout-cell ${pulseCls}">
+              <div class="readout-label">Measured weight</div>
+              <div class="readout-val" id="k-wt">${STATE.displayWeight.toFixed(1)} g</div>
+              <div class="readout-sub">Net ${data.weight_g.toFixed(1)} g (stable)</div>
+            </div>
+            <div class="readout-cell ${pulseCls}">
+              <div class="readout-label">Estimated total</div>
+              <div class="readout-val">${totalUnits} ${totalUnits === 1 ? 'unit' : 'units'}</div>
+              <div class="readout-sub">${typeCount} ${typeCount === 1 ? 'item type' : 'item types'}</div>
+            </div>
+            <div class="readout-cell ${pulseCls}">
+              <div class="readout-label">Drawer door</div>
+              <div class="readout-val">${data.open ? 'Open' : 'Closed'}</div>
+              <div class="readout-sub">${esc(data.doorSub)}</div>
+            </div>
+            <div class="readout-cell">
+              <div class="readout-label">Controller host</div>
+              <div class="readout-val" style="font-size:1.28rem">dargy.local</div>
+              <div class="readout-sub">192.168.1.42 (178 KB free)</div>
+            </div>
+          </div>
+
+          <div class="grid-overview">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Main Storage Drawer</h2>
+                  <div class="xs muted">Single-drawer hardware bay</div>
+                </div>
+                <div class="row-gap">
+                  ${data.led_on ? badge('LED ' + data.led_brightness + '%', 'info') : '<span class="badge">LED off</span>'}
+                  ${data.open ? badge('Open', 'warn') : badge('Closed', 'ok')}
+                </div>
+              </div>
+              <div class="drawer-split">
+                ${renderGreenScreen(data.camLabel, data.open)}
+                <div>
+                  <div class="inset-box">${activeCardHtml}</div>
+                </div>
+              </div>
+              <div class="quick-items">
+                <div class="quick-items-head">
+                  <span class="xs muted"><strong>Drawer contents</strong></span>
+                  <button class="link-btn xs" id="jump-inv-btn" type="button">View inventory</button>
+                </div>
+                <div class="quick-list">${quickListHtml}</div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Recent activity</h2>
+                <button class="btn-ghost btn-sm" id="jump-evt-btn" type="button">View all</button>
+              </div>
+              <div class="timeline">${renderTimeline(data.events.slice(0, 5))}</div>
+            </div>
+          </div>`;
+      }
+
+      function renderDrawer(data) {
+        const totalUnits = data.items.reduce((s, it) => s + it.quantity, 0);
+        return `
+          <div class="grid-2">
+            <div class="panel">
+              <div class="panel-head">
+                <div><h2>Main Storage Drawer</h2><div class="xs muted">ID: drawer-1 (Calibrated)</div></div>
+                ${data.open ? badge('Open', 'warn') : badge('Closed', 'ok')}
+              </div>
+              <div class="stat-pair">
+                <div class="stat-mini"><div class="xs muted">Measured weight</div><div class="stat-mini-val" id="k-wt">${STATE.displayWeight.toFixed(2)} g</div></div>
+                <div class="stat-mini"><div class="xs muted">Empty tare</div><div class="stat-mini-val">0.00 g</div></div>
+                <div class="stat-mini"><div class="xs muted">Net contents</div><div class="stat-mini-val">${data.weight_g.toFixed(2)} g</div></div>
+                <div class="stat-mini"><div class="xs muted">Estimated count</div><div class="stat-mini-val">${totalUnits} ${totalUnits === 1 ? 'pc' : 'pcs'}</div></div>
+              </div>
+              <div class="inset-box" style="margin-top:.8rem">
+                <div class="row-gap" style="justify-content:space-between">
+                  <span class="small"><strong>Drawer illumination</strong></span>
+                  <span class="small muted">${data.led_on ? 'On at ' + data.led_brightness + '%' : 'Off'}</span>
+                </div>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>Drawer camera view</h2><span class="xs muted">${esc(data.camLabel)}</span></div>
+              ${renderGreenScreen(data.camLabel, data.open)}
+            </div>
+          </div>`;
+      }
+
+      function renderInventory(data) {
+        if (!data.items.length) {
+          return `<div class="panel"><div class="empty-box">No items in the drawer yet. Advance the demo using the button at the bottom.</div></div>`;
+        }
+        const rows = data.items.map((it) => `
+          <tr>
+            <td>
+              <strong>${esc(it.name)}</strong>
+              <div class="xs muted">${esc(it.description)}</div>
+            </td>
+            <td>${badge(it.category, 'info')}</td>
+            <td><strong>${it.quantity}</strong> <span class="xs muted">${esc(it.source)}</span></td>
+            <td>${it.unit_weight_g.toFixed(2)} g</td>
+            <td>${it.measured_weight_g.toFixed(1)} g</td>
+            <td>${Math.round(it.confidence * 100)}%</td>
+            <td class="xs muted">${esc(it.updated_at)}</td>
+          </tr>
+        `).join('');
+        return `
+          <div class="panel">
+            <div class="panel-head"><h2>Inventory</h2><span class="xs muted">${data.items.length} item type</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Item</th><th>Category</th><th>Quantity</th><th>Unit weight</th><th>Total weight</th><th>Confidence</th><th>Updated</th></tr></thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+
+      function renderCamera(data) {
+        return `
+          <div class="grid-2">
+            <div class="panel">
+              <div class="panel-head">
+                <div><h2>dargy-cam-1</h2><div class="xs muted">OV2640-160 · ${data.open ? 'Standby (drawer open)' : 'Green screen placeholder'}</div></div>
+                ${data.open ? badge('Standby', 'warn') : badge('Online', 'ok')}
+              </div>
+              ${renderGreenScreen(data.camLabel, data.open)}
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>Current detection</h2><span class="xs muted">Step ${STATE.step} of ${TOTAL_STEPS}</span></div>
+              ${data.items.length ? data.items.map((it) => `
+                <div class="inset-box">
+                  <div class="row-gap" style="justify-content:space-between;margin-bottom:.35rem">
+                    <strong>${esc(it.name)}</strong>
+                    ${badge(Math.round(it.confidence * 100) + '% match', 'ok')}
+                  </div>
+                  <div class="xs muted">Quantity: <strong>${it.quantity}</strong> · Weight: <strong>${it.measured_weight_g.toFixed(1)} g</strong></div>
+                </div>
+              `).join('') : `<div class="empty-box">Empty drawer — nothing detected.</div>`}
+            </div>
+          </div>`;
+      }
+
+      function renderEvents(data) {
+        return `
+          <div class="panel">
+            <div class="panel-head"><h2>Activity history</h2><span class="xs muted">${data.events.length} entries</span></div>
+            <div class="timeline">${renderTimeline(data.events)}</div>
+          </div>`;
+      }
+
+      function animateWeight(target) {
+        const start = STATE.displayWeight;
+        const diff = target - start;
+        if (Math.abs(diff) < 0.05) {
+          STATE.displayWeight = target;
+          return;
+        }
+        const t0 = performance.now();
+        const duration = 340;
+        function tick(now) {
+          const p = Math.min(1, (now - t0) / duration);
+          const eased = 1 - Math.pow(1 - p, 3);
+          STATE.displayWeight = start + diff * eased;
+          const el = $('k-wt');
+          if (el) el.textContent = (STATE.view === 'drawer' ? STATE.displayWeight.toFixed(2) : STATE.displayWeight.toFixed(1)) + ' g';
+          if (p < 1) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      }
+
+      function updateDemoBar() {
+        for (let i = 1; i <= TOTAL_STEPS; i++) {
+          const dot = $('dot-' + i);
+          dot.className = 'demo-dot' + (i < STATE.step ? ' done' : (i === STATE.step ? ' active' : ''));
+        }
+        if (STATE.step === 0) {
+          $('demo-next-btn').textContent = 'Open Dashboard';
+          $('demo-step-label').textContent = 'Ready';
+        } else {
+          $('demo-next-btn').textContent = STEPS[STATE.step].btnLabel;
+          $('demo-step-label').textContent = STEPS[STATE.step].stepLabel;
+        }
+      }
+
+      function render() {
+        updateDemoBar();
+        if (STATE.step === 0) {
+          $('intro-stage').classList.remove('hidden');
+          $('app-shell').classList.add('hidden');
+          return;
+        }
+        $('intro-stage').classList.add('hidden');
+        $('app-shell').classList.remove('hidden');
+
+        const data = STEPS[STATE.step];
+        const [title, sub] = TITLES[STATE.view];
+        $('page-title').textContent = title;
+        $('page-subtitle').textContent = sub;
+        $('drawer-badge').textContent = data.open ? 'Drawer: Open' : 'Drawer: Closed';
+        $('drawer-badge').className = 'badge ' + (data.open ? 'badge-warn' : 'badge-ok');
+
+        let html = '';
+        if (STATE.view === 'overview') html = renderOverview(data);
+        else if (STATE.view === 'drawer') html = renderDrawer(data);
+        else if (STATE.view === 'inventory') html = renderInventory(data);
+        else if (STATE.view === 'camera') html = renderCamera(data);
+        else if (STATE.view === 'events') html = renderEvents(data);
+
+        $('view-container').innerHTML = html;
+
+        if ($('toggle-guides-btn')) {
+          $('toggle-guides-btn').onclick = () => {
+            STATE.cleanKey = !STATE.cleanKey;
+            render();
+          };
+        }
+        if ($('jump-inv-btn')) $('jump-inv-btn').onclick = () => switchView('inventory');
+        if ($('jump-evt-btn')) $('jump-evt-btn').onclick = () => switchView('events');
+      }
+
+      function switchView(view) {
+        STATE.view = view;
+        document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+        $('sidebar').classList.remove('open');
+        render();
+      }
+
+      function advanceStep() {
+        const next = STATE.step >= TOTAL_STEPS ? 0 : STATE.step + 1;
+        const prevWeight = STATE.step > 0 ? STEPS[STATE.step].weight_g : 0;
+        STATE.step = next;
+        STATE.view = 'overview';
+        document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === 'overview'));
+
+        if (next === 0) {
+          STATE.displayWeight = 0;
+          STATE.pulse = false;
+          render();
+          return;
+        }
+
+        const data = STEPS[next];
+        STATE.displayWeight = prevWeight;
+        STATE.pulse = true;
+        render();
+        animateWeight(data.weight_g);
+        toast(data.toast);
+        setTimeout(() => {
+          STATE.pulse = false;
+          document.querySelectorAll('.readout-cell.pulse').forEach((c) => c.classList.remove('pulse'));
+        }, 550);
+      }
+
+      $('demo-next-btn').onclick = advanceStep;
+      $('nav-links').onclick = (e) => {
+        const btn = e.target.closest('.nav-btn');
+        if (btn && btn.dataset.view) switchView(btn.dataset.view);
+      };
+      $('menu-toggle').onclick = () => $('sidebar').classList.toggle('open');
+      $('theme-toggle').onclick = () => {
+        const html = document.documentElement;
+        const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+        html.dataset.theme = next;
+        $('theme-toggle').textContent = next === 'dark' ? 'Light theme' : 'Dark theme';
+      };
+
+      document.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'BUTTON') return;
+        if (e.key === 'ArrowRight' || e.key === ' ') {
+          e.preventDefault();
+          advanceStep();
+        } else if (e.key.toLowerCase() === 'r') {
+          STATE.step = 0;
+          STATE.displayWeight = 0;
+          render();
+        }
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

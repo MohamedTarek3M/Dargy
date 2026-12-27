@@ -1,0 +1,32 @@
+{
+  "device_name": "Dargy-01",
+  "network": {
+    "mode": "ap_sta",
+    "sta_ssid": "YOUR_WIFI_SSID",
+    "sta_pass": "YOUR_WIFI_PASSWORD_AT_LEAST_8_CHARS",
+    "ap_ssid": "Dargy-AP",
+    "mdns_host": "dargy"
+  },
+  "sensor": {
+    "ema_alpha": 0.3,
+    "stability_band_g": 0.5,
+    "stability_samples": 8,
+    "deadband_g": 0.4,
+    "reed_open_high": true,
+    "simulation_mode": false
+  },
+  "lighting": {
+    "auto_on_open": true,
+    "default_brightness": 80,
+    "timeout_s": 120
+  },
+  "camera": {
+    "capture_on_open": true,
+    "capture_on_close": true,
+    "settle_delay_ms": 450,
+    "jpeg_quality": 14,
+    "frame_size": "VGA",
+    "external_cv_enabled": false,
+    "external_cv_url": ""
+  }
+}

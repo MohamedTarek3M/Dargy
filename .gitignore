@@ -1,0 +1,18 @@
+# Build outputs & local secrets
+build/
+*.bin
+*.elf
+*.map
+*.exe
+secrets.h
+.dargy_local.json
+.arduino_build/
+__pycache__/
+*.pyc
+.pytest_cache/
+/data/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

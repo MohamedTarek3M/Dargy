@@ -1,0 +1,181 @@
+#include "wifi_manager.h"
+
+#ifdef ARDUINO
+
+#include <ESPmDNS.h>
+#include <WiFi.h>
+
+namespace dargy {
+
+namespace {
+constexpr uint32_t STA_BOOT_TIMEOUT_MS = 15000;
+constexpr uint32_t MAX_BACKOFF_MS      = 60000;
+}  // namespace
+
+WiFiManager::WiFiManager(ConfigManager& cfg) : cfg_(cfg) {}
+
+void WiFiManager::begin() {
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    reconfigure();
+}
+
+void WiFiManager::reconfigure() {
+    mdns_started_ = false;
+    MDNS.end();
+    WiFi.disconnect(true);
+    WiFi.softAPdisconnect(true);
+    ap_active_ = false;
+    sta_attempted_ = false;
+    static_ip_tried_ = false;
+    using_static_ip_ = false;
+    backoff_ms_ = 10000;
+
+    const auto& net = cfg_.config().network;
+    if (net.mode == WifiMode::AP || net.sta_ssid.empty()) {
+        WiFi.mode(WIFI_AP);
+        startAp();
+        startMdns();
+        return;
+    }
+
+    if (net.mode == WifiMode::AP_STA) {
+        WiFi.mode(WIFI_AP_STA);
+        startAp();
+        startSta();
+        return;
+    }
+
+    // STA mode (falls back temporarily to AP_STA if router is unreachable)
+    WiFi.mode(WIFI_STA);
+    startSta();
+}
+
+void WiFiManager::startAp() {
+    const auto& net = cfg_.config().network;
+    bool ok = net.ap_pass.empty()
+                  ? WiFi.softAP(net.ap_ssid.c_str())
+                  : WiFi.softAP(net.ap_ssid.c_str(), net.ap_pass.c_str());
+    ap_active_ = ok;
+    Serial.printf("[WiFi] SoftAP %s (%s) IP=%s\n",
+                  ok ? "started" : "failed",
+                  net.ap_ssid.c_str(),
+                  WiFi.softAPIP().toString().c_str());
+}
+
+void WiFiManager::stopAp() {
+    if (!ap_active_) return;
+    WiFi.softAPdisconnect(true);
+    ap_active_ = false;
+}
+
+void WiFiManager::startSta() {
+    const auto& net = cfg_.config().network;
+    if (net.sta_ssid.empty()) return;
+    sta_attempted_ = true;
+    sta_connect_started_ms_ = millis();
+    last_sta_retry_ms_ = sta_connect_started_ms_;
+
+    using_static_ip_ = false;
+    if (net.use_static_ip && !static_ip_tried_ && !net.static_ip.empty() && !net.gateway.empty()) {
+        IPAddress lip, gw, sn;
+        if (lip.fromString(net.static_ip.c_str()) &&
+            gw.fromString(net.gateway.c_str()) &&
+            sn.fromString(net.subnet.empty() ? "255.255.255.0" : net.subnet.c_str())) {
+            if (WiFi.config(lip, gw, sn, gw)) {
+                using_static_ip_ = true;
+                static_ip_tried_ = true;
+                Serial.printf("[WiFi] Applying static IP %s (gw %s)\n",
+                              lip.toString().c_str(), gw.toString().c_str());
+            }
+        }
+    } else {
+        WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+    }
+
+    WiFi.begin(net.sta_ssid.c_str(), net.sta_pass.c_str());
+    Serial.printf("[WiFi] Connecting STA to '%s'...\n", net.sta_ssid.c_str());
+}
+
+void WiFiManager::startMdns() {
+    if (mdns_started_) return;
+    const auto& host = cfg_.config().network.mdns_host;
+    if (MDNS.begin(host.c_str())) {
+        MDNS.addService("http", "tcp", 80);
+        MDNS.addService("ws", "tcp", 81);
+        mdns_started_ = true;
+        Serial.printf("[WiFi] mDNS started: http://%s.local\n", host.c_str());
+    }
+}
+
+void WiFiManager::loop() {
+    const auto& net = cfg_.config().network;
+    uint32_t now = millis();
+
+    if (net.mode == WifiMode::AP || net.sta_ssid.empty()) {
+        return;
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+        if (!mdns_started_) {
+            startMdns();
+            Serial.printf("[WiFi] STA connected IP=%s RSSI=%d\n",
+                          WiFi.localIP().toString().c_str(), WiFi.RSSI());
+        }
+        backoff_ms_ = 10000;
+        // If configured strictly STA and fallback AP was temporarily enabled, tear it down cleanly
+        if (net.mode == WifiMode::STA && ap_active_) {
+            stopAp();
+            WiFi.mode(WIFI_STA);
+        }
+        return;
+    }
+
+    mdns_started_ = false;
+
+    // Fallback to AP+STA if STA failed during boot window in STA-only mode
+    if (net.mode == WifiMode::STA && sta_attempted_ && !ap_active_ &&
+        (now - sta_connect_started_ms_ > STA_BOOT_TIMEOUT_MS)) {
+        Serial.println("[WiFi] STA timeout -> enabling fallback SoftAP");
+        WiFi.mode(WIFI_AP_STA);
+        startAp();
+        startMdns();
+    }
+
+    // Periodic non-blocking STA reconnect with exponential backoff (and automatic DHCP fallback
+    // if the configured hotspot static IP does not match the current router subnet).
+    if (now - last_sta_retry_ms_ >= backoff_ms_) {
+        last_sta_retry_ms_ = now;
+        backoff_ms_ = (backoff_ms_ < MAX_BACKOFF_MS) ? (backoff_ms_ * 2) : MAX_BACKOFF_MS;
+        if (backoff_ms_ > MAX_BACKOFF_MS) backoff_ms_ = MAX_BACKOFF_MS;
+        WiFi.disconnect();
+        if (using_static_ip_) {
+            Serial.println("[WiFi] Static IP did not connect -> falling back to DHCP");
+            using_static_ip_ = false;
+            WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+        }
+        WiFi.begin(net.sta_ssid.c_str(), net.sta_pass.c_str());
+    }
+}
+
+bool WiFiManager::isStaConnected() const {
+    return WiFi.status() == WL_CONNECTED;
+}
+
+String WiFiManager::activeIp() const {
+    if (isStaConnected()) return WiFi.localIP().toString();
+    if (ap_active_) return WiFi.softAPIP().toString();
+    return "0.0.0.0";
+}
+
+int32_t WiFiManager::rssi() const {
+    return isStaConnected() ? WiFi.RSSI() : 0;
+}
+
+String WiFiManager::modeString() const {
+    return String(wifiModeToString(cfg_.config().network.mode));
+}
+
+}  // namespace dargy
+
+#endif
