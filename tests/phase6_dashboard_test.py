@@ -38,3 +38,9 @@ def test_full_dashboard_assets_packaged_and_valid():
     assert "/api/settings" in called_apis
     assert "/api/backup" in called_apis
     assert "/api/restore" in called_apis
+    assert "/api/ota/main" in called_apis
+    assert "/api/ota/camera" in called_apis
+    assert "/api/ota/build-and-update" in called_apis
+    assert "/api/ota/job" in called_apis
+    assert "ota-main-file" in js and "ota-cam-file" in js
+    assert "ota-auto-both" in js
