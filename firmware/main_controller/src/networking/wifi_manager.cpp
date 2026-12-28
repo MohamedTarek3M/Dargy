@@ -99,6 +99,7 @@ void WiFiManager::advanceKnownWifi() {
 void WiFiManager::begin() {
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
+    WiFi.setSleep(false);
     reconfigure();
 }
 

@@ -280,7 +280,7 @@ if ($OtaCam) {
     }
 
     Write-Host "[OTA ESP32-CAM] Uploading $CamBin to $Url ..."
-    $CurlArgs = @("-sS", "--max-time", "120", "-w", "`nHTTP_STATUS:%{http_code}", "-F", "firmware=@$CamBin")
+    $CurlArgs = @("-sS", "--max-time", "120", "-H", "Expect:", "-w", "`nHTTP_STATUS:%{http_code}", "-F", "firmware=@$CamBin")
     if ($CamToken) {
         $CurlArgs += @("-H", "X-Device-Token: $CamToken")
     }

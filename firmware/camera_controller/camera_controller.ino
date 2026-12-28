@@ -72,6 +72,7 @@ void advanceKnownWifi() {
 }
 
 bool g_camera_ready = false;
+bool g_fast_stream_active = false;
 String g_cam_init_error;
 String g_last_error;
 bool g_registered = false;
@@ -82,6 +83,8 @@ bool g_ota_header_checked = false;
 bool g_ota_update_started = false;
 bool g_ota_update_ok = false;
 size_t g_ota_bytes_written = 0;
+uint8_t* g_ota_psram_buf = nullptr;
+constexpr size_t CAM_OTA_PSRAM_CAP = 0x1E0000;  // 1,966,080 B (min_spiffs OTA slot)
 String g_ota_error;
 bool g_using_static_ip = false;
 bool g_static_ip_tried = false;
@@ -422,8 +425,8 @@ camera_fb_t* captureHighResFrame() {
 
     if (s && psramFound()) {
         // Restore live stream resolution/quality immediately
-        s->set_framesize(s, prev_fs);
-        s->set_quality(s, prev_q);
+        s->set_framesize(s, g_fast_stream_active ? FRAMESIZE_QVGA : prev_fs);
+        s->set_quality(s, g_fast_stream_active ? 28 : prev_q);
     }
     return fb;
 }
@@ -623,7 +626,7 @@ void sendTelemetryHeartbeat() {
     }
 
     HTTPClient http;
-    http.setTimeout(3000);
+    http.setTimeout(5000);
     http.begin(mainUrl("/api/devices/telemetry"));
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-ID", g_cfg.device_id.c_str());
@@ -640,6 +643,11 @@ void sendTelemetryHeartbeat() {
     http.end();
 
     if (code == 200) {
+        if (g_last_error.startsWith("Telemetry HTTP") ||
+            g_last_error.startsWith("Register HTTP") ||
+            g_last_error == "Invalid device token") {
+            g_last_error = g_cam_init_error;
+        }
         int q = extractJsonInt(body, "jpeg_quality", g_cfg.jpeg_quality);
         String fs = extractJsonString(body, "frame_size", g_cfg.frame_size.c_str());
         applyCameraParams(static_cast<uint8_t>(q), fs.c_str());
@@ -777,7 +785,7 @@ void setup() {
     pinMode(cam_pins::FLASH_LED, OUTPUT);
     digitalWrite(cam_pins::FLASH_LED, LOW);
 
-    esp_task_wdt_init(12, true);
+    esp_task_wdt_init(20, true);
     esp_task_wdt_add(nullptr);
 
     loadConfig();
@@ -785,6 +793,7 @@ void setup() {
 
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);
     const char* init_ssid = "";
     const char* init_pass = "";
     const char* init_gw = "";
@@ -824,13 +833,24 @@ void setup() {
                       ",\"last_error\":\"" + g_last_error + "\"}";
         g_cam_server.send(200, "application/json", json);
     });
-    // Single live JPEG frame for Laptop Hub preview / polling (pass ?hd=1 for high-res AI capture)
+    // Single live JPEG frame for Laptop Hub preview / polling:
+    //   ?hd=1   -> high-res XGA (1024x768, q=10) for accurate AI/CV detection
+    //   ?fast=1 -> low-latency QVGA (320x240, q=28) for maximum refresh rate
     g_cam_server.on("/jpg", HTTP_GET, []() {
         if (!g_camera_ready) {
             g_cam_server.send(503, "text/plain", "Camera not ready");
             return;
         }
         bool want_hd = g_cam_server.hasArg("hd") && g_cam_server.arg("hd") == "1";
+        bool want_fast = !want_hd && g_cam_server.hasArg("fast") && g_cam_server.arg("fast") == "1";
+        if (!want_hd && want_fast != g_fast_stream_active) {
+            sensor_t* s = esp_camera_sensor_get();
+            if (s) {
+                g_fast_stream_active = want_fast;
+                s->set_framesize(s, want_fast ? FRAMESIZE_QVGA : parseFrameSize(g_cfg.frame_size));
+                s->set_quality(s, want_fast ? 28 : g_cfg.jpeg_quality);
+            }
+        }
         camera_fb_t* fb = want_hd ? captureHighResFrame() : esp_camera_fb_get();
         if (!fb) {
             g_cam_server.send(500, "text/plain", "Capture failed");
@@ -920,6 +940,10 @@ void setup() {
         []() {
             HTTPUpload& upload = g_cam_server.upload();
             if (upload.status == UPLOAD_FILE_START) {
+                if (g_ota_psram_buf) {
+                    free(g_ota_psram_buf);
+                    g_ota_psram_buf = nullptr;
+                }
                 g_ota_header_checked = false;
                 g_ota_update_started = false;
                 g_ota_update_ok = false;
@@ -935,9 +959,15 @@ void setup() {
                     return;
                 }
                 clearPendingUpload();
-                Serial.printf("[OTA] HTTP update start: %s\n", upload.filename.c_str());
+                // Buffer the upload in PSRAM so SPI flash erases don't stall TCP RX mid-upload.
+                if (psramFound() && ESP.getFreePsram() > (CAM_OTA_PSRAM_CAP + 65536)) {
+                    g_ota_psram_buf = static_cast<uint8_t*>(ps_malloc(CAM_OTA_PSRAM_CAP));
+                }
+                Serial.printf("[OTA] HTTP update start: %s (mode=%s)\n",
+                              upload.filename.c_str(), g_ota_psram_buf ? "PSRAM-buffered" : "direct-flash");
             } else if (upload.status == UPLOAD_FILE_WRITE && g_ota_auth_ok && g_ota_error.isEmpty()) {
                 if (upload.currentSize == 0) return;
+                esp_task_wdt_reset();
                 if (!g_ota_header_checked) {
                     g_ota_header_checked = true;
                     if (upload.buf[0] != 0xE9) {
@@ -945,25 +975,77 @@ void setup() {
                         Serial.println("[OTA] " + g_ota_error);
                         return;
                     }
-                    esp_task_wdt_reset();
-                    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-                        g_ota_error = Update.errorString();
-                        Update.printError(Serial);
+                    if (!g_ota_psram_buf) {
+                        if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                            g_ota_error = Update.errorString();
+                            Update.printError(Serial);
+                            return;
+                        }
+                        g_ota_update_started = true;
+                    }
+                }
+                if (g_ota_psram_buf) {
+                    if (g_ota_bytes_written + upload.currentSize > CAM_OTA_PSRAM_CAP) {
+                        g_ota_error = "Firmware exceeds min_spiffs OTA partition (1.87 MB)";
+                        free(g_ota_psram_buf);
+                        g_ota_psram_buf = nullptr;
                         return;
                     }
-                    g_ota_update_started = true;
+                    memcpy(g_ota_psram_buf + g_ota_bytes_written, upload.buf, upload.currentSize);
+                    g_ota_bytes_written += upload.currentSize;
+                } else {
+                    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+                        g_ota_error = Update.errorString();
+                        Update.printError(Serial);
+                        Update.abort();
+                        g_ota_update_started = false;
+                        return;
+                    }
+                    g_ota_bytes_written += upload.currentSize;
                 }
-                esp_task_wdt_reset();
-                if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-                    g_ota_error = Update.errorString();
-                    Update.printError(Serial);
-                    Update.abort();
-                    g_ota_update_started = false;
-                    return;
-                }
-                g_ota_bytes_written += upload.currentSize;
             } else if (upload.status == UPLOAD_FILE_END && g_ota_auth_ok) {
-                if (g_ota_error.isEmpty() && g_ota_update_started && g_ota_bytes_written > 0) {
+                if (g_ota_psram_buf) {
+                    if (g_ota_error.isEmpty() && g_ota_bytes_written > 0) {
+                        Serial.printf("[OTA] Received %u B into PSRAM; flashing...\n",
+                                      static_cast<unsigned>(g_ota_bytes_written));
+                        esp_task_wdt_reset();
+                        if (!Update.begin(g_ota_bytes_written, U_FLASH)) {
+                            g_ota_error = Update.errorString();
+                            Update.printError(Serial);
+                        } else {
+                            size_t offset = 0;
+                            bool write_ok = true;
+                            while (offset < g_ota_bytes_written) {
+                                esp_task_wdt_reset();
+                                size_t chunk = g_ota_bytes_written - offset;
+                                if (chunk > 16384) chunk = 16384;
+                                if (Update.write(g_ota_psram_buf + offset, chunk) != chunk) {
+                                    g_ota_error = Update.errorString();
+                                    Update.printError(Serial);
+                                    Update.abort();
+                                    write_ok = false;
+                                    break;
+                                }
+                                offset += chunk;
+                            }
+                            if (write_ok) {
+                                esp_task_wdt_reset();
+                                if (Update.end(true)) {
+                                    g_ota_update_ok = true;
+                                    Serial.printf("[OTA] HTTP update complete: %u bytes\n",
+                                                  static_cast<unsigned>(g_ota_bytes_written));
+                                } else {
+                                    g_ota_error = Update.errorString();
+                                    Update.printError(Serial);
+                                }
+                            }
+                        }
+                    } else if (g_ota_error.isEmpty()) {
+                        g_ota_error = "Empty firmware upload";
+                    }
+                    free(g_ota_psram_buf);
+                    g_ota_psram_buf = nullptr;
+                } else if (g_ota_error.isEmpty() && g_ota_update_started && g_ota_bytes_written > 0) {
                     esp_task_wdt_reset();
                     if (Update.end(true)) {
                         g_ota_update_ok = true;
@@ -978,6 +1060,10 @@ void setup() {
                 }
                 g_ota_update_started = false;
             } else if (upload.status == UPLOAD_FILE_ABORTED && g_ota_auth_ok) {
+                if (g_ota_psram_buf) {
+                    free(g_ota_psram_buf);
+                    g_ota_psram_buf = nullptr;
+                }
                 if (g_ota_update_started) {
                     Update.abort();
                     g_ota_update_started = false;
