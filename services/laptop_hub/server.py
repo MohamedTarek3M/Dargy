@@ -214,6 +214,13 @@ class LaptopHubApp:
         self.cam_free_psram = 3890000 if mode == "sim" else 0
         self.cam_last_error = ""
         self.last_seen_esp32_cap_id = ""
+        self._last_esp32_logged_state: Optional[bool] = None
+        self._last_cam_logged_state: Optional[bool] = None
+        self._last_esp32_err_ts: float = 0.0
+        self._last_esp32_err_msg: str = ""
+        self._last_cam_err_ts: float = 0.0
+        self._last_cam_err_msg: str = ""
+        self._cam_http_lock = threading.Lock()
 
         self.target_weight_g = 120.0 if mode == "sim" else 0.0
         self.current_weight_g = 120.0 if mode == "sim" else 0.0
@@ -247,6 +254,17 @@ class LaptopHubApp:
         tare = s.get("calibration", {}).get("tare_offset", 14820)
         return int(round(tare + grams * cal))
 
+    def _log(self, tag: str, message: str) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        print(f"[{stamp}] [{tag}] {message}", flush=True)
+
+    def _log_cam_error(self, message: str) -> None:
+        now = time.monotonic()
+        if message != self._last_cam_err_msg or (now - self._last_cam_err_ts) >= 15.0:
+            self._last_cam_err_msg = message
+            self._last_cam_err_ts = now
+            self._log("CAM", message)
+
     def _http_esp32(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 3.0) -> Tuple[int, bytes]:
         url = self.esp32_url + path
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -258,14 +276,19 @@ class LaptopHubApp:
     def poll_esp32_once(self) -> None:
         if self.mode != "esp32" or not self.esp32_url:
             return
+        step = "/api/dashboard"
         try:
-            _, raw_dash = self._http_esp32("GET", "/api/dashboard", timeout=2.5)
+            _, raw_dash = self._http_esp32("GET", step, timeout=2.5)
             dash = json.loads(raw_dash.decode("utf-8"))
-            _, raw_dr = self._http_esp32("GET", "/api/drawers/drawer-1", timeout=2.5)
+            step = "/api/drawers/drawer-1"
+            _, raw_dr = self._http_esp32("GET", step, timeout=2.5)
             dr = json.loads(raw_dr.decode("utf-8"))
-            _, raw_cam = self._http_esp32("GET", "/api/camera/status", timeout=2.5)
+            step = "/api/camera/status"
+            _, raw_cam = self._http_esp32("GET", step, timeout=2.5)
             cam = json.loads(raw_cam.decode("utf-8"))
 
+            prev_esp = self._last_esp32_logged_state
+            prev_cam = self._last_cam_logged_state
             with self.lock:
                 self.esp32_online = True
                 self.esp32_ip = dash["system"].get("ip", self.esp32_url)
@@ -285,6 +308,19 @@ class LaptopHubApp:
                 self.cam_last_error = cam.get("last_error", "")
                 self.db.append_sample(int(time.time() * 1000), self.raw_reading, self.current_weight_g, self.stable, "hardware")
 
+            if prev_esp is not True:
+                self._last_esp32_logged_state = True
+                self._last_esp32_err_msg = ""
+                self._log("ESP32", f"ONLINE via {self.esp32_url} (ip={self.esp32_ip}, rssi={self.esp32_rssi} dBm, heap={self.esp32_free_heap} B)")
+
+            if prev_cam != self.cam_online:
+                self._last_cam_logged_state = self.cam_online
+                if self.cam_online:
+                    self._log("CAM", f"ONLINE at {self.cam_ip or '?'} (rssi={self.cam_rssi} dBm, psram={self.cam_free_psram} B)")
+                else:
+                    err_info = f" last_error='{self.cam_last_error}'" if self.cam_last_error else ""
+                    self._log("CAM", f"OFFLINE (reported by Main ESP32{err_info})")
+
             # Mirror newly captured image from ESP32 into Laptop SQLite + run CV
             latest_id = cam.get("latest_capture_id", "")
             if latest_id and latest_id != self.last_seen_esp32_cap_id:
@@ -292,11 +328,23 @@ class LaptopHubApp:
                 try:
                     _, jpg = self._http_esp32("GET", "/api/camera/latest.jpg", timeout=4.0)
                     self._store_and_analyze_jpeg(jpg, "esp32_mirror")
-                except Exception:
-                    pass
-        except Exception:
+                except Exception as exc:
+                    self._log_cam_error(f"Mirror failed for {self.esp32_url}/api/camera/latest.jpg ({type(exc).__name__}: {exc})")
+        except Exception as exc:
+            err_msg = f"OFFLINE polling {self.esp32_url}{step} ({type(exc).__name__}: {exc})"
+            now = time.monotonic()
+            should_log = (
+                self._last_esp32_logged_state is not False
+                or err_msg != self._last_esp32_err_msg
+                or (now - self._last_esp32_err_ts) >= 15.0
+            )
             with self.lock:
                 self.esp32_online = False
+            self._last_esp32_logged_state = False
+            if should_log:
+                self._last_esp32_err_msg = err_msg
+                self._last_esp32_err_ts = now
+                self._log("ESP32", err_msg)
 
     def tick(self) -> None:
         if self.mode == "esp32":
@@ -322,8 +370,9 @@ class LaptopHubApp:
         """Return one live JPEG frame (proxied from ESP32-CAM or simulated)."""
         base = self.active_cam_stream_base()
         if self.mode == "esp32" and base:
-            with urllib.request.urlopen(base + "/jpg", timeout=2.5) as resp:
-                return resp.read()
+            with self._cam_http_lock:
+                with urllib.request.urlopen(base + "/jpg", timeout=4.5) as resp:
+                    return resp.read()
         with self.lock:
             drawer = self.db.get_drawer("drawer-1") or {}
             active = self.db.get_item(drawer.get("active_item_id") or "")
@@ -389,15 +438,16 @@ class LaptopHubApp:
             base = self.active_cam_stream_base()
             if base:
                 try:
-                    with urllib.request.urlopen(base + "/jpg", timeout=4.0) as resp:
-                        return self._store_and_analyze_jpeg(resp.read(), trigger)
-                except Exception:
-                    pass
+                    with self._cam_http_lock:
+                        with urllib.request.urlopen(base + "/jpg?hd=1", timeout=8.0) as resp:
+                            return self._store_and_analyze_jpeg(resp.read(), trigger)
+                except Exception as exc:
+                    self._log_cam_error(f"HD snapshot failed at {base}/jpg?hd=1 ({type(exc).__name__}: {exc})")
             if self.esp32_url:
                 try:
                     self._http_esp32("POST", "/api/camera/capture", {"drawer_id": "drawer-1"}, timeout=3.0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._log_cam_error(f"Capture trigger via {self.esp32_url}/api/camera/capture failed ({type(exc).__name__}: {exc})")
             raise RuntimeError("ESP32-CAM snapshot unreachable")
 
         with self.lock:
@@ -1357,37 +1407,35 @@ def make_handler(app: LaptopHubApp):
             return
 
         def _stream_mjpeg(self) -> None:
-            # Direct ESP32-CAM proxy when available, else simulated ~5 FPS MJPEG
-            base = app.active_cam_stream_base()
-            if app.mode == "esp32" and base:
-                try:
-                    with urllib.request.urlopen(base + "/stream", timeout=5.0) as upstream:
-                        self.send_response(200)
-                        self.send_header("Content-Type", upstream.headers.get("Content-Type", "multipart/x-mixed-replace; boundary=dargyframe"))
-                        self.send_header("Cache-Control", "no-store")
-                        self.end_headers()
-                        while True:
-                            chunk = upstream.read(4096)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            self.wfile.flush()
-                    return
-                except Exception:
-                    pass
+            # Poll /jpg frames rather than holding the single-threaded ESP32-CAM /stream loop
+            # open (which blocks telemetry heartbeats, /capture, and OTA on the camera).
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=dargyframe")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
 
-            self.send_response(200)
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=dargyframe")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+            target_interval = 0.08 if app.mode == "esp32" else 0.20
             try:
                 while True:
-                    jpg = app.render_live_frame_jpeg()
+                    t0 = time.monotonic()
+                    try:
+                        jpg = app.render_live_frame_jpeg()
+                    except Exception as exc:
+                        base = app.active_cam_stream_base()
+                        app._log_cam_error(f"Stream frame failed at {base}/jpg ({type(exc).__name__}: {exc})")
+                        time.sleep(0.5)
+                        continue
                     hdr = f"--dargyframe\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode("ascii")
                     self.wfile.write(hdr + jpg + b"\r\n")
                     self.wfile.flush()
-                    time.sleep(0.25)
-            except (BrokenPipeError, ConnectionResetError, OSError):
+                    elapsed = time.monotonic() - t0
+                    remaining = target_interval - elapsed
+                    if remaining > 0:
+                        time.sleep(remaining)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 return
 
         def _dispatch(self, method: str) -> None:
@@ -1449,6 +1497,8 @@ def main() -> None:
     ws_srv.start()
     http_srv = ThreadingHTTPServer((args.host, args.port), make_handler(app))
     print(f"Dargy Hybrid Laptop Hub running at http://{args.host}:{args.port} (WS :{args.ws_port}, mode={args.mode})")
+    if args.mode == "esp32":
+        print(f"Bridge target: ESP32={args.esp32_url}  CAM={args.cam_url or '(auto-detect from Main ESP32)'}")
     print(f"SQLite DB: {args.db_path}")
     try:
         http_srv.serve_forever()
