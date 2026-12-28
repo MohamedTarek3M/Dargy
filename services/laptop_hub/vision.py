@@ -96,9 +96,15 @@ def _build_ai_result(
     conf = float(ai_res.get("confidence", 0.0))
     item_id = ai_res.get("item_id") or None
     est_count = int(ai_res.get("estimated_count") or 0)
+    est_unit_g = round(max(0.0, float(ai_res.get("estimated_unit_weight_g") or 0.0)), 2)
+    est_total_g = round(max(0.0, float(ai_res.get("estimated_total_weight_g") or 0.0)), 2)
+    if est_total_g == 0.0 and est_unit_g > 0.0 and est_count > 0:
+        est_total_g = round(est_unit_g * est_count, 2)
     category = ai_res.get("category") or "Unknown"
     note = ai_res.get("note") or ai_res.get("item_name") or "Identified by AI vision."
-    if est_count > 0:
+    if est_count > 0 and est_total_g > 0:
+        note = f"{note} (AI est.: {est_count} item(s), ~{est_unit_g:g}g each, ~{est_total_g:g}g total; OpenCV contours: {obj_count})"
+    elif est_count > 0:
         note = f"{note} (AI est. count: {est_count}, OpenCV contours: {obj_count})"
     elif category.lower() == "empty":
         note = f"{note} (OpenCV contours: {obj_count})"
@@ -119,6 +125,8 @@ def _build_ai_result(
         "confidence": conf,
         "engine": ai_res.get("engine", "ai"),
         "object_count_est": est_count if est_count > 0 else obj_count,
+        "estimated_unit_weight_g": est_unit_g,
+        "estimated_total_weight_g": est_total_g,
         "annotated_jpeg": annotated_jpg,
         "note": note,
     }
@@ -168,6 +176,7 @@ def analyze_capture(
     gemini_fn: Optional[Callable[[bytes, Optional[List[Dict[str, str]]]], Dict[str, Any]]] = None,
     cv_mode: Optional[str] = None,
     ollama_fn: Optional[Callable[[bytes, Optional[List[Dict[str, str]]]], Dict[str, Any]]] = None,
+    ai_weight_mode: bool = False,
 ) -> Dict[str, Any]:
     """Run hybrid pHash + HSV matching, contour counting, Gemini Flash, and Ollama fallback."""
     bgr = _bytes_to_bgr(jpeg_bytes)
@@ -180,9 +189,10 @@ def analyze_capture(
     mode = (cv_mode or gemini_vision.get_cv_mode()).strip().lower()
     fallback_errors: List[str] = []
 
-    # Modes "gemini" and "ollama": try AI first (even if local references exist).
-    if mode in ("gemini", "ollama"):
-        ai_res, errs = _try_ai_backends(mode, jpeg_bytes, known_items, gemini_fn, ollama_fn)
+    # Modes "gemini", "ollama", or AI weight-estimation mode: try AI first.
+    if mode in ("gemini", "ollama") or (ai_weight_mode and mode != "local"):
+        effective_mode = mode if mode in ("gemini", "ollama") else "auto"
+        ai_res, errs = _try_ai_backends(effective_mode, jpeg_bytes, known_items, gemini_fn, ollama_fn)
         if ai_res is not None:
             return _build_ai_result(ai_res, obj_count, annotated_jpg, "; ".join(errs))
         fallback_errors.extend(errs)
@@ -195,6 +205,8 @@ def analyze_capture(
             "confidence": 0.0,
             "engine": "opencv_contour",
             "object_count_est": obj_count,
+            "estimated_unit_weight_g": 0.0,
+            "estimated_total_weight_g": 0.0,
             "annotated_jpeg": annotated_jpg,
             "note": f"No reference photos registered yet ({obj_count} visual contour(s) found); verify item manually.",
         }

@@ -34,6 +34,8 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
         "category": {"type": "string"},
         "matched_item_id": {"type": "string"},
         "estimated_count": {"type": "integer"},
+        "estimated_unit_weight_g": {"type": "number"},
+        "estimated_total_weight_g": {"type": "number"},
         "confidence": {"type": "number"},
         "note": {"type": "string"},
     },
@@ -42,6 +44,8 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
         "category",
         "matched_item_id",
         "estimated_count",
+        "estimated_unit_weight_g",
+        "estimated_total_weight_g",
         "confidence",
         "note",
     ],
@@ -147,6 +151,16 @@ def identify_drawer_jpeg(
     except (TypeError, ValueError):
         est_count = 0
     try:
+        est_unit_g = round(max(0.0, float(parsed.get("estimated_unit_weight_g") or 0.0)), 2)
+    except (TypeError, ValueError):
+        est_unit_g = 0.0
+    try:
+        est_total_g = round(max(0.0, float(parsed.get("estimated_total_weight_g") or 0.0)), 2)
+    except (TypeError, ValueError):
+        est_total_g = 0.0
+    if est_total_g == 0.0 and est_unit_g > 0.0 and est_count > 0:
+        est_total_g = round(est_unit_g * est_count, 2)
+    try:
         conf = round(max(0.0, min(1.0, float(parsed.get("confidence") or 0.0))), 2)
     except (TypeError, ValueError):
         conf = 0.0
@@ -160,6 +174,8 @@ def identify_drawer_jpeg(
         "category": category,
         "item_id": matched_id,
         "estimated_count": est_count,
+        "estimated_unit_weight_g": est_unit_g,
+        "estimated_total_weight_g": est_total_g,
         "confidence": conf,
         "engine": engine_name,
         "note": note,

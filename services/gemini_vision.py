@@ -82,7 +82,8 @@ def _build_prompt(known_items: Optional[List[Dict[str, str]]] = None) -> str:
     lines = [
         "You are inspecting a top-down camera snapshot inside a smart storage drawer.",
         "Identify the main item(s) visible in the drawer honestly and concisely.",
-        "If the drawer looks empty, set category to 'Empty', item_name to 'Empty drawer', and estimated_count to 0.",
+        "If the drawer looks empty, set category to 'Empty', item_name to 'Empty drawer', estimated_count to 0, estimated_unit_weight_g to 0, and estimated_total_weight_g to 0.",
+        "Estimate how many of the main item are visible (estimated_count), the typical weight in grams of ONE unit (estimated_unit_weight_g), and the total visible weight in grams (estimated_total_weight_g). Use 0 if impossible to estimate.",
         "If unsure between very similar small parts (e.g., M4 vs M5 screws), lower your confidence score honestly.",
     ]
     if known_items:
@@ -174,6 +175,8 @@ def identify_drawer_jpeg(
                     "category": {"type": "STRING"},
                     "matched_item_id": {"type": "STRING"},
                     "estimated_count": {"type": "INTEGER"},
+                    "estimated_unit_weight_g": {"type": "NUMBER"},
+                    "estimated_total_weight_g": {"type": "NUMBER"},
                     "confidence": {"type": "NUMBER"},
                     "note": {"type": "STRING"},
                 },
@@ -182,6 +185,8 @@ def identify_drawer_jpeg(
                     "category",
                     "matched_item_id",
                     "estimated_count",
+                    "estimated_unit_weight_g",
+                    "estimated_total_weight_g",
                     "confidence",
                     "note",
                 ],
@@ -229,6 +234,16 @@ def identify_drawer_jpeg(
     except (TypeError, ValueError):
         est_count = 0
     try:
+        est_unit_g = round(max(0.0, float(parsed.get("estimated_unit_weight_g") or 0.0)), 2)
+    except (TypeError, ValueError):
+        est_unit_g = 0.0
+    try:
+        est_total_g = round(max(0.0, float(parsed.get("estimated_total_weight_g") or 0.0)), 2)
+    except (TypeError, ValueError):
+        est_total_g = 0.0
+    if est_total_g == 0.0 and est_unit_g > 0.0 and est_count > 0:
+        est_total_g = round(est_unit_g * est_count, 2)
+    try:
         conf = round(max(0.0, min(1.0, float(parsed.get("confidence") or 0.0))), 2)
     except (TypeError, ValueError):
         conf = 0.0
@@ -242,6 +257,8 @@ def identify_drawer_jpeg(
         "category": category,
         "item_id": matched_id,
         "estimated_count": est_count,
+        "estimated_unit_weight_g": est_unit_g,
+        "estimated_total_weight_g": est_total_g,
         "confidence": conf,
         "engine": engine_name,
         "note": note,
