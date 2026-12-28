@@ -11,6 +11,8 @@
     events: [],
     settings: null,
     diag: null,
+    health: null,
+    otaBusy: false,
     ws: null,
     connected: false,
     pin: sessionStorage.getItem('sb_pin') || '',
@@ -31,7 +33,7 @@
     camera: ['Camera & vision', 'ESP32-CAM snapshots and visual classification review'],
     sensors: ['Sensors', 'HX711 load-cell trace, reed switch state, and simulation'],
     events: ['Activity history', 'Chronological drawer, weight, camera, and user log'],
-    settings: ['Settings', 'Wi-Fi configuration, filtering, storage health, and backups']
+    settings: ['Settings', 'Wi-Fi, filtering, storage health, wireless OTA updates, and backups']
   };
 
   const EVT_META = {
@@ -50,6 +52,7 @@
     system_boot: ['Controller boot', 'info'],
     item_added: ['Item added', 'ok'],
     item_removed: ['Item removed', 'warn'],
+    ota_updated: ['Firmware updated', 'ok'],
     backup_restored: ['Backup restored', 'info']
   };
 
@@ -768,6 +771,66 @@
             <label class="btn-ghost btn-sm" style="cursor:pointer">Restore backup<input type="file" id="bk-file" accept=".json" style="display:none"></label>
           </div>
         </div>
+      </div>
+
+      <div class="panel" style="margin-top:1rem">
+        <div class="panel-head">
+          <h2>Wireless firmware updates (OTA)</h2>
+          ${S.dash && S.dash.simulation_mode ? badge('Simulation mode', 'warn') : badge('Dual-slot OTA', 'info')}
+        </div>
+        ${S.dash && S.dash.hub_mode ? `
+        <div class="inset-box" style="margin-bottom:.9rem">
+          <div class="row-gap" style="justify-content:space-between;margin-bottom:.45rem">
+            <div>
+              <strong>Auto-build latest changes &amp; update</strong>
+              <div class="xs muted">Compiles current local firmware source with <code>arduino-cli</code> and flashes wirelessly (CAM first when updating both).</div>
+            </div>
+            <div class="row-gap">
+              <button class="btn btn-sm" id="ota-auto-both" type="button"${S.otaBusy ? ' disabled' : ''}>Build &amp; update both</button>
+              <button class="btn-ghost btn-sm" id="ota-auto-main" type="button"${S.otaBusy ? ' disabled' : ''}>Main only</button>
+              <button class="btn-ghost btn-sm" id="ota-auto-cam" type="button"${S.otaBusy ? ' disabled' : ''}>CAM only</button>
+            </div>
+          </div>
+          <div class="xs muted" id="ota-job-msg">Ready.</div>
+          <div class="progress hidden" id="ota-job-prog" style="margin-top:.45rem"><div id="ota-job-bar" style="width:0%"></div></div>
+          <pre class="inset-box xs hidden" id="ota-job-log" style="margin:.55rem 0 0;max-height:160px;overflow:auto;white-space:pre-wrap"></pre>
+        </div>` : `<div class="inset-box xs muted" style="margin-bottom:.9rem">Automatic build &amp; update requires running the dashboard through Laptop Hub (<code>run_dargy.bat</code>). Manual <code>.bin</code> upload works standalone below.</div>`}
+        <div class="grid-2">
+          <div class="inset-box" style="margin-bottom:0">
+            <div class="row-gap" style="justify-content:space-between;margin-bottom:.35rem">
+              <strong>Main ESP32</strong>
+              <div class="row-gap">
+                <span class="badge">v${esc(S.health && S.health.firmware_version ? S.health.firmware_version : '?')}</span>
+                ${badge(S.dash && S.dash.system.esp32_online ? 'Online' : 'Offline', S.dash && S.dash.system.esp32_online ? 'ok' : 'err')}
+              </div>
+            </div>
+            <p class="xs muted" style="margin:.2rem 0 .65rem">Upload compiled <code>main_controller.ino.bin</code> (max 1.5 MB). Reboots automatically when verified.</p>
+            <div class="field"><input type="file" id="ota-main-file" accept=".bin" aria-label="Main ESP32 firmware binary"></div>
+            <div class="row-gap">
+              <button class="btn btn-sm" id="ota-main-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
+              <span class="xs muted" id="ota-main-state"></span>
+            </div>
+            <div class="progress hidden" id="ota-main-prog" style="margin-top:.55rem"><div id="ota-main-bar" style="width:0%"></div></div>
+          </div>
+
+          <div class="inset-box" style="margin-bottom:0">
+            <div class="row-gap" style="justify-content:space-between;margin-bottom:.35rem">
+              <strong>ESP32-CAM</strong>
+              <div class="row-gap">
+                <span class="badge">v${esc(S.cam && S.cam.firmware_version ? S.cam.firmware_version : '?')}</span>
+                ${badge(S.cam && S.cam.online ? 'Online' : 'Offline', S.cam && S.cam.online ? 'ok' : 'err')}
+              </div>
+            </div>
+            <p class="xs muted" style="margin:.2rem 0 .5rem">Upload compiled <code>camera_controller.ino.bin</code> (<code>min_spiffs</code>). Proxied through controller; token stays private.</p>
+            <div class="field"><label for="ota-cam-ip">Camera IP (auto-detected if online)</label><input id="ota-cam-ip" value="${esc(S.cam && S.cam.ip ? S.cam.ip : '')}" placeholder="e.g. 172.16.147.13"></div>
+            <div class="field"><input type="file" id="ota-cam-file" accept=".bin" aria-label="ESP32-CAM firmware binary"></div>
+            <div class="row-gap">
+              <button class="btn btn-sm" id="ota-cam-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
+              <span class="xs muted" id="ota-cam-state"></span>
+            </div>
+            <div class="progress hidden" id="ota-cam-prog" style="margin-top:.55rem"><div id="ota-cam-bar" style="width:0%"></div></div>
+          </div>
+        </div>
       </div>`;
   }
 
@@ -826,16 +889,20 @@
         api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } }).then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err')));
       document.querySelectorAll('[data-rec-verify]').forEach((b) => b.onclick = () => {
         const recId = b.dataset.recVerify;
+        const rec = (S.recs || []).find((x) => x.id === recId) || {};
+        const cats = ['Electronics', 'Stationery', 'Tools', 'Miscellaneous'];
+        if (rec.predicted_category && rec.predicted_category !== 'Unknown' && !cats.includes(rec.predicted_category)) cats.unshift(rec.predicted_category);
         openModal('Confirm classification', `
           <form id="rec-v-form">
-            <div class="field"><label for="rv-cat">Category</label><select id="rv-cat">${['Electronics', 'Stationery', 'Tools', 'Miscellaneous'].map((c) => `<option>${c}</option>`).join('')}</select></div>
-            <div class="field"><label for="rv-item">Matching inventory item</label><select id="rv-item"><option value="">None</option>${S.items.map((i) => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')}</select></div>
+            <div class="field"><label for="rv-cat">Category</label><select id="rv-cat">${cats.map((c) => `<option${c === rec.predicted_category ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+            <div class="field"><label for="rv-item">Matching inventory item</label><select id="rv-item"><option value="">None</option>${S.items.map((i) => `<option value="${esc(i.id)}"${i.id === rec.predicted_item_id ? ' selected' : ''}>${esc(i.name)}</option>`).join('')}</select></div>
+            <label style="display:flex;align-items:center;gap:.45rem;margin:.5rem 0 .8rem;font-size:.86rem"><input type="checkbox" id="rv-saveref" checked> Save this photo as local OpenCV/pHash reference</label>
             <button class="btn btn-sm" type="submit">Confirm</button>
           </form>`, () => {
           $('rec-v-form').onsubmit = (e) => {
             e.preventDefault();
-            api(`/api/recognition/${encodeURIComponent(recId)}/verify`, { method: 'POST', json: { category: $('rv-cat').value, item_id: $('rv-item').value } })
-              .then(() => { closeModal(); toast('Confirmed', 'ok'); loadViewData(true); }).catch((err) => toast(err.message, 'err'));
+            api(`/api/recognition/${encodeURIComponent(recId)}/verify`, { method: 'POST', json: { category: $('rv-cat').value, item_id: $('rv-item').value, save_reference: $('rv-saveref').checked } })
+              .then((r) => { closeModal(); toast(r && r.reference_saved ? 'Confirmed & saved as local reference' : 'Confirmed', 'ok'); loadViewData(true); }).catch((err) => toast(err.message, 'err'));
           };
         });
       });
@@ -887,6 +954,158 @@
         f.text().then((txt) => api('/api/restore', { method: 'POST', json: JSON.parse(txt) }))
           .then(() => { toast('Backup restored', 'ok'); loadViewData(true); }).catch((err) => toast(err.message, 'err'));
       };
+      const startOta = async (target) => {
+        const isMain = target === 'main';
+        const fileEl = $(isMain ? 'ota-main-file' : 'ota-cam-file');
+        const stateEl = $(isMain ? 'ota-main-state' : 'ota-cam-state');
+        const progEl = $(isMain ? 'ota-main-prog' : 'ota-cam-prog');
+        const barEl = $(isMain ? 'ota-main-bar' : 'ota-cam-bar');
+        const btnMain = $('ota-main-btn'), btnCam = $('ota-cam-btn');
+        const f = fileEl && fileEl.files ? fileEl.files[0] : null;
+        if (!f) { toast('Select a compiled .bin firmware file first', 'err'); return; }
+        const head = new Uint8Array(await f.slice(0, 1).arrayBuffer());
+        if (!head.length || head[0] !== 0xE9) {
+          toast('Invalid ESP32 binary (missing 0xE9 header)', 'err');
+          return;
+        }
+        const fd = new FormData();
+        fd.append('firmware', f, f.name);
+        const camIp = !isMain && $('ota-cam-ip') ? $('ota-cam-ip').value.trim() : '';
+        if (camIp) fd.append('cam_ip', camIp);
+
+        S.otaBusy = true;
+        if (btnMain) btnMain.disabled = true;
+        if (btnCam) btnCam.disabled = true;
+        progEl.classList.remove('hidden');
+        progEl.classList.remove('ok');
+        barEl.style.width = '0%';
+        stateEl.textContent = 'Uploading 0%...';
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', isMain ? '/api/ota/main' : '/api/ota/camera', true);
+        xhr.setRequestHeader('X-Firmware-Size', String(f.size));
+        if (S.pin) xhr.setRequestHeader('Authorization', 'Bearer ' + S.pin);
+        if (camIp) xhr.setRequestHeader('X-Target-IP', camIp);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+            barEl.style.width = pct + '%';
+            stateEl.textContent = pct < 100 ? ('Uploading ' + pct + '%...') : 'Flashing & verifying...';
+          }
+        };
+        const finish = (msg, kind) => {
+          S.otaBusy = false;
+          if (btnMain) btnMain.disabled = false;
+          if (btnCam) btnCam.disabled = false;
+          if (stateEl) stateEl.textContent = msg;
+          if (kind) toast(msg, kind);
+        };
+        xhr.onerror = () => finish('Network error during upload', 'err');
+        xhr.onload = () => {
+          let data = null;
+          try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+          if (xhr.status === 401) { promptPin(); finish('Authorization required', 'err'); return; }
+          if (xhr.status !== 200 || (data && data.ok === false)) {
+            const msg = (data && data.error && data.error.message) || ('HTTP ' + xhr.status);
+            finish(msg, 'err');
+            return;
+          }
+          barEl.style.width = '100%';
+          progEl.classList.add('ok');
+          stateEl.textContent = 'Rebooting device...';
+          let tries = 0;
+          const poll = setInterval(async () => {
+            tries++;
+            try {
+              const res = await fetch(isMain ? '/api/health' : '/api/camera/status', { cache: 'no-store' });
+              const j = await res.json();
+              if (res.ok && j.ok && (isMain || (j.online && tries >= 2))) {
+                clearInterval(poll);
+                finish((isMain ? 'Main ESP32' : 'ESP32-CAM') + ' updated (v' + (j.firmware_version || '?') + ')', 'ok');
+                loadViewData(true);
+                return;
+              }
+            } catch (_) {}
+            if (tries >= 18) {
+              clearInterval(poll);
+              finish('Uploaded; waiting for device to reconnect', 'info');
+            }
+          }, 1500);
+        };
+        xhr.send(fd);
+      };
+      if ($('ota-main-btn')) $('ota-main-btn').onclick = () => startOta('main');
+      if ($('ota-cam-btn')) $('ota-cam-btn').onclick = () => startOta('camera');
+
+      let jobPoll = null;
+      const setOtaBtnsDisabled = (disabled) => {
+        ['ota-main-btn', 'ota-cam-btn', 'ota-auto-both', 'ota-auto-main', 'ota-auto-cam'].forEach((id) => {
+          if ($(id)) $(id).disabled = disabled;
+        });
+      };
+      const renderOtaJob = (job) => {
+        const msgEl = $('ota-job-msg'), progEl = $('ota-job-prog'), barEl = $('ota-job-bar'), logEl = $('ota-job-log');
+        if (!job || !msgEl) return;
+        const pctMap = { idle: 0, building: 35, uploading_camera: 68, uploading_main: 88, done: 100, failed: 100 };
+        msgEl.textContent = job.message || job.error || 'Ready.';
+        if (job.stage && job.stage !== 'idle') {
+          progEl.classList.remove('hidden');
+          progEl.classList.toggle('ok', job.stage === 'done');
+          progEl.classList.toggle('warn', job.stage === 'failed');
+          barEl.style.width = (pctMap[job.stage] || 15) + '%';
+        }
+        if (job.log_tail) {
+          logEl.classList.remove('hidden');
+          logEl.textContent = job.log_tail;
+        }
+        S.otaBusy = !!job.running;
+        setOtaBtnsDisabled(S.otaBusy);
+      };
+      const pollOtaJob = () => {
+        if (jobPoll) return;
+        jobPoll = setInterval(async () => {
+          if (S.view !== 'settings') { clearInterval(jobPoll); jobPoll = null; return; }
+          try {
+            const res = await api('/api/ota/job');
+            const job = res.job || {};
+            renderOtaJob(job);
+            if (!job.running) {
+              clearInterval(jobPoll);
+              jobPoll = null;
+              if (job.stage === 'done') {
+                toast(job.message || 'Firmware updated', 'ok');
+                setTimeout(() => { if (S.view === 'settings') loadViewData(true); }, 3500);
+              } else if (job.stage === 'failed') {
+                toast(job.error || 'Build/update failed', 'err');
+              }
+            }
+          } catch (_) {}
+        }, 1500);
+      };
+      const startAutoBuild = (target) => {
+        const camIp = $('ota-cam-ip') ? $('ota-cam-ip').value.trim() : '';
+        S.otaBusy = true;
+        setOtaBtnsDisabled(true);
+        api('/api/ota/build-and-update', { method: 'POST', json: { target, cam_ip: camIp } })
+          .then((r) => { renderOtaJob(r.job); pollOtaJob(); })
+          .catch((e) => {
+            S.otaBusy = false;
+            setOtaBtnsDisabled(false);
+            if ($('ota-job-msg')) $('ota-job-msg').textContent = e.message;
+            toast(e.message, 'err');
+          });
+      };
+      if ($('ota-auto-both')) {
+        $('ota-auto-both').onclick = () => startAutoBuild('both');
+        $('ota-auto-main').onclick = () => startAutoBuild('main');
+        $('ota-auto-cam').onclick = () => startAutoBuild('camera');
+        api('/api/ota/job').then((r) => {
+          if (r.job && r.job.stage !== 'idle') {
+            renderOtaJob(r.job);
+            if (r.job.running) pollOtaJob();
+          }
+        }).catch(() => {});
+      }
     }
   }
 
@@ -996,7 +1215,7 @@
       return;
     }
 
-    if (!forceRebuild && (S.view === 'inventory' || S.view === 'events') && S.renderedView === S.view) {
+    if (!forceRebuild && (S.view === 'inventory' || S.view === 'events' || S.view === 'settings') && S.renderedView === S.view) {
       return;
     }
 
@@ -1021,7 +1240,7 @@
       else if (S.view === 'camera') promises.push(api('/api/camera/status'), api('/api/recognition/history'), api('/api/inventory'));
       else if (S.view === 'sensors') promises.push(api('/api/drawers/drawer-1'), api('/api/drawers/drawer-1/weight'));
       else if (S.view === 'events') promises.push(api('/api/events'));
-      else if (S.view === 'settings') promises.push(api('/api/settings'), api('/api/diagnostics'));
+      else if (S.view === 'settings') promises.push(api('/api/settings'), api('/api/diagnostics'), api('/api/health'), api('/api/camera/status'));
 
       const res = await Promise.all(promises);
       S.dash = res[0];
@@ -1031,7 +1250,7 @@
       else if (S.view === 'camera') { S.cam = res[1]; S.recs = res[2].history; S.items = res[3].items; }
       else if (S.view === 'sensors') { S.drawer = res[1]; S.weights = res[2]; }
       else if (S.view === 'events') S.events = res[1].events;
-      else if (S.view === 'settings') { S.settings = res[1].settings; S.diag = res[2]; }
+      else if (S.view === 'settings') { S.settings = res[1].settings; S.diag = res[2]; S.health = res[3]; S.cam = res[4]; }
 
       setConn(true, S.ws && S.ws.readyState === 1 ? 'Live (WebSocket)' : 'Connected (HTTP)');
       render(force || S.renderedView !== S.view);
