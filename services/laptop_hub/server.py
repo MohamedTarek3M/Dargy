@@ -146,6 +146,7 @@ def default_settings(mode: str) -> Dict[str, Any]:
             "deadband_g": 0.4,
             "reed_open_high": True,
             "simulation_mode": mode == "sim",
+            "weight_sensor_enabled": True,
         },
         "lighting": {
             "auto_on_open": True,
@@ -156,8 +157,9 @@ def default_settings(mode: str) -> Dict[str, Any]:
             "capture_on_open": True,
             "capture_on_close": True,
             "settle_delay_ms": 450,
-            "jpeg_quality": 14,
+            "jpeg_quality": 12,
             "frame_size": "VGA",
+            "live_stream_mode": "balanced",
             "external_cv_enabled": True,
             "external_cv_url": "local://opencv-hub",
         },
@@ -221,6 +223,7 @@ class LaptopHubApp:
         self._last_cam_err_ts: float = 0.0
         self._last_cam_err_msg: str = ""
         self._cam_http_lock = threading.Lock()
+        self._ota_active: bool = False
 
         self.target_weight_g = 120.0 if mode == "sim" else 0.0
         self.current_weight_g = 120.0 if mode == "sim" else 0.0
@@ -254,6 +257,9 @@ class LaptopHubApp:
         tare = s.get("calibration", {}).get("tare_offset", 14820)
         return int(round(tare + grams * cal))
 
+    def _weight_sensor_enabled(self) -> bool:
+        return bool(self.db.get_settings().get("sensor", {}).get("weight_sensor_enabled", True))
+
     def _log(self, tag: str, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         print(f"[{stamp}] [{tag}] {message}", flush=True)
@@ -274,7 +280,7 @@ class LaptopHubApp:
             return resp.status, resp.read()
 
     def poll_esp32_once(self) -> None:
-        if self.mode != "esp32" or not self.esp32_url:
+        if self.mode != "esp32" or not self.esp32_url or self._ota_active:
             return
         step = "/api/dashboard"
         try:
@@ -294,11 +300,15 @@ class LaptopHubApp:
                 self.esp32_ip = dash["system"].get("ip", self.esp32_url)
                 self.esp32_rssi = int(dash["system"].get("rssi", 0))
                 self.esp32_free_heap = int(dash["system"].get("free_heap", 0))
-                self.current_weight_g = float(dr.get("measured_weight_g", 0.0))
-                self.raw_reading = int(dr.get("raw_reading", 0))
-                self.stable = bool(dr.get("stable", False))
+                if self._weight_sensor_enabled():
+                    self.current_weight_g = float(dr.get("measured_weight_g", 0.0))
+                    self.raw_reading = int(dr.get("raw_reading", 0))
+                    self.stable = bool(dr.get("stable", False))
+                    self.sensor_connected = bool(dr.get("sensor_connected", False))
+                else:
+                    self.sensor_connected = False
+                    self.stable = True
                 self.drawer_open = bool(dr.get("open", False))
-                self.sensor_connected = bool(dr.get("sensor_connected", False))
                 self.led_on = bool(dr.get("led_on", False))
                 self.led_brightness = int(dr.get("led_brightness", 0))
                 self.cam_online = bool(cam.get("online", False))
@@ -306,7 +316,8 @@ class LaptopHubApp:
                 self.cam_rssi = int(cam.get("rssi", 0))
                 self.cam_free_psram = int(cam.get("free_psram", 0))
                 self.cam_last_error = cam.get("last_error", "")
-                self.db.append_sample(int(time.time() * 1000), self.raw_reading, self.current_weight_g, self.stable, "hardware")
+                if self._weight_sensor_enabled():
+                    self.db.append_sample(int(time.time() * 1000), self.raw_reading, self.current_weight_g, self.stable, "hardware")
 
             if prev_esp is not True:
                 self._last_esp32_logged_state = True
@@ -366,12 +377,21 @@ class LaptopHubApp:
             return f"http://{self.cam_ip}"
         return ""
 
+    def _live_stream_mode(self) -> str:
+        mode = str(self.db.get_settings().get("camera", {}).get("live_stream_mode", "balanced")).strip().lower()
+        return "high_speed" if mode == "high_speed" else "balanced"
+
     def render_live_frame_jpeg(self) -> bytes:
         """Return one live JPEG frame (proxied from ESP32-CAM or simulated)."""
         base = self.active_cam_stream_base()
         if self.mode == "esp32" and base:
+            if self._ota_active:
+                raise RuntimeError("Camera stream paused during OTA update")
+            fast = self._live_stream_mode() == "high_speed"
+            suffix = "/jpg?fast=1" if fast else "/jpg"
+            timeout = 2.5 if fast else 4.5
             with self._cam_http_lock:
-                with urllib.request.urlopen(base + "/jpg", timeout=4.5) as resp:
+                with urllib.request.urlopen(base + suffix, timeout=timeout) as resp:
                     return resp.read()
         with self.lock:
             drawer = self.db.get_drawer("drawer-1") or {}
@@ -399,15 +419,31 @@ class LaptopHubApp:
             }
             for it in self.db.list_items()
         ]
-        analysis = vision.analyze_capture(jpeg_bytes, refs, known_items=known_items)
+        weight_enabled = self._weight_sensor_enabled()
+        analysis = vision.analyze_capture(
+            jpeg_bytes,
+            refs,
+            known_items=known_items,
+            ai_weight_mode=not weight_enabled,
+        )
+        est_count = int(analysis.get("object_count_est") or 0)
+        est_unit_g = float(analysis.get("estimated_unit_weight_g") or 0.0)
+        est_total_g = float(analysis.get("estimated_total_weight_g") or 0.0)
         ts_s = int(time.time())
+        if not weight_enabled and est_total_g > 0:
+            with self.lock:
+                self.current_weight_g = round(est_total_g, 2)
+                self.raw_reading = self._grams_to_raw(self.current_weight_g)
+                self.stable = True
+                self.db.append_sample(int(time.time() * 1000), self.raw_reading, self.current_weight_g, True, "ai_estimated")
+            self._log("AI", f"Weight sensor disabled -> est. count={est_count}, unit=~{est_unit_g:g}g, total=~{est_total_g:g}g")
         cap = self.db.store_capture(
             cap_id,
             jpeg_bytes,
             trigger,
             ts=ts_s,
             annotated_jpeg=analysis["annotated_jpeg"],
-            object_count_est=analysis["object_count_est"],
+            object_count_est=est_count,
         )
         rec = {
             "id": f"rec-{cap_id}",
@@ -421,7 +457,10 @@ class LaptopHubApp:
             "external_cv_available": True,
             "verified_by_user": False,
             "note": analysis["note"],
-            "object_count_est": analysis["object_count_est"],
+            "object_count_est": est_count,
+            "estimated_unit_weight_g": est_unit_g,
+            "estimated_total_weight_g": est_total_g,
+            "weight_source": "hardware" if weight_enabled else "ai_estimated",
             "ts": ts_s,
         }
         self.db.add_recognition(rec)
@@ -555,41 +594,95 @@ class LaptopHubApp:
         elif hdr_l.get("x-dargy-token"):
             req_headers["X-Dargy-Token"] = hdr_l["x-dargy-token"]
 
-        target_url = ""
+        target_urls: List[Tuple[str, Dict[str, str], str]] = []
         if target == "main":
             if not esp32_url:
                 return err_json(503, "ESP32_OFFLINE", "Main ESP32 URL is not configured.")
-            target_url = esp32_url + "/api/ota/main"
+            target_urls.append((esp32_url + "/api/ota/main", dict(req_headers), "main-direct"))
         else:
             override_ip = (override_cam_ip or hdr_l.get("x-target-ip") or "").strip()
             override_ip = override_ip.replace("http://", "").replace("https://", "").split("/", 1)[0]
             cam_token = (hdr_l.get("x-device-token") or _read_local_cam_token()).strip()
+            direct_base = f"http://{override_ip}" if override_ip else cam_base
+            if direct_base and cam_token:
+                # Try direct Laptop -> ESP32-CAM first only when we have a token and TCP:80 is reachable
+                parsed_cam = urlparse(direct_base)
+                cam_host = parsed_cam.hostname or ""
+                cam_port = parsed_cam.port or 80
+                can_reach = False
+                if cam_host:
+                    try:
+                        with socket.create_connection((cam_host, cam_port), timeout=1.5):
+                            can_reach = True
+                    except OSError:
+                        can_reach = False
+                if can_reach:
+                    direct_hdrs = dict(req_headers)
+                    direct_hdrs["X-Device-Token"] = cam_token
+                    target_urls.append((direct_base + "/update", direct_hdrs, "cam-direct"))
+                else:
+                    self._log("OTA", f"Direct {direct_base} unreachable; using Main ESP32 proxy")
             if esp32_url:
-                # Prefer Main ESP32 proxy so authoritative NVS cam_token is used.
-                target_url = esp32_url + "/api/ota/camera"
+                # Fallback to Main ESP32 proxy (uses authoritative NVS cam_token)
+                proxy_hdrs = dict(req_headers)
                 if override_ip:
-                    req_headers["X-Target-IP"] = override_ip
-            elif override_ip or cam_base:
-                base = f"http://{override_ip}" if override_ip else cam_base
-                target_url = base + "/update"
+                    proxy_hdrs["X-Target-IP"] = override_ip
+                target_urls.append((esp32_url + "/api/ota/camera", proxy_hdrs, "main-proxy"))
+            elif direct_base and not target_urls:
+                # No Main ESP32 URL configured — try direct even without local token (camera may be open)
+                direct_hdrs = dict(req_headers)
                 if cam_token:
-                    req_headers["X-Device-Token"] = cam_token
-            else:
+                    direct_hdrs["X-Device-Token"] = cam_token
+                target_urls.append((direct_base + "/update", direct_hdrs, "cam-direct"))
+            if not target_urls:
                 return err_json(503, "CAMERA_UNAVAILABLE", "ESP32-CAM IP unknown. Enter its IP manually.")
 
+        self._ota_active = True
+        self._log("OTA", f"Starting {target} update ({len(fw_bytes)} B); pausing polling & stream")
+        raw = b""
+        status = 502
+        last_err_resp: Optional[Tuple[int, str, bytes]] = None
         try:
-            req = urllib.request.Request(target_url, data=payload, headers=req_headers, method="POST")
-            with urllib.request.urlopen(req, timeout=90.0) as resp:
-                raw = resp.read()
-                status = resp.status
-        except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            status = exc.code
-            if raw:
-                return status, "application/json", raw
-            return err_json(status, "OTA_FAILED", f"Target returned HTTP {status}")
-        except Exception as exc:
-            return err_json(502, "OTA_FAILED", f"OTA transfer failed: {exc}")
+            # Wait briefly for any in-flight /jpg capture to finish so sockets don't collide
+            with self._cam_http_lock:
+                pass
+            time.sleep(0.15)
+            for idx, (url, attempt_hdrs, label) in enumerate(target_urls):
+                has_fallback = idx < (len(target_urls) - 1)
+                self._log("OTA", f"Uploading {target} via {label}: {url}")
+                try:
+                    req = urllib.request.Request(url, data=payload, headers=attempt_hdrs, method="POST")
+                    with urllib.request.urlopen(req, timeout=90.0) as resp:
+                        raw = resp.read()
+                        status = resp.status
+                    self._log("OTA", f"SUCCESS {target} via {label} (HTTP {status}, {len(fw_bytes)} B)")
+                    last_err_resp = None
+                    break
+                except urllib.error.HTTPError as exc:
+                    err_body = exc.read()
+                    err_status = exc.code
+                    err_preview = err_body.decode("utf-8", errors="ignore").strip()[:240]
+                    self._log("OTA", f"FAILED {target} via {label}: HTTP {err_status} {err_preview}")
+                    if err_body:
+                        last_err_resp = (err_status, "application/json", err_body)
+                    else:
+                        last_err_resp = err_json(err_status, "OTA_FAILED", f"Target returned HTTP {err_status}")
+                    if has_fallback and err_status in (401, 502, 503, 504):
+                        self._log("OTA", f"Retrying {target} via fallback route...")
+                        continue
+                    return last_err_resp
+                except Exception as exc:
+                    self._log("OTA", f"ERROR {target} via {label}: {type(exc).__name__}: {exc}")
+                    last_err_resp = err_json(502, "OTA_FAILED", f"OTA transfer failed ({label}): {exc}")
+                    if has_fallback:
+                        self._log("OTA", f"Retrying {target} via fallback route...")
+                        continue
+                    return last_err_resp
+            if last_err_resp is not None:
+                return last_err_resp
+        finally:
+            self._ota_active = False
+            self._log("OTA", f"Finished {target} update; polling & stream resumed")
 
         with self.lock:
             self.db.append_event("ota_updated", "user", f"OTA updated {target} firmware ({len(fw_bytes)} B)")
@@ -1417,16 +1510,20 @@ def make_handler(app: LaptopHubApp):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 return
 
-            target_interval = 0.08 if app.mode == "esp32" else 0.20
             try:
                 while True:
                     t0 = time.monotonic()
+                    fast = app._live_stream_mode() == "high_speed"
+                    target_interval = (0.03 if fast else 0.08) if app.mode == "esp32" else 0.20
                     try:
                         jpg = app.render_live_frame_jpeg()
                     except Exception as exc:
+                        if app._ota_active:
+                            time.sleep(0.5)
+                            continue
                         base = app.active_cam_stream_base()
                         app._log_cam_error(f"Stream frame failed at {base}/jpg ({type(exc).__name__}: {exc})")
-                        time.sleep(0.5)
+                        time.sleep(0.25 if fast else 0.5)
                         continue
                     hdr = f"--dargyframe\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode("ascii")
                     self.wfile.write(hdr + jpg + b"\r\n")
