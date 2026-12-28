@@ -10,6 +10,9 @@
 
 #include "src/cam_config.h"
 #include "src/camera_pins.h"
+#if __has_include("src/secrets.h")
+#include "src/secrets.h"
+#endif
 
 using namespace dargy_cam;
 
@@ -18,6 +21,42 @@ namespace {
 Preferences g_prefs;
 CamRuntimeConfig g_cfg;
 WebServer g_cam_server(80);
+
+struct KnownWifi {
+    const char* ssid;
+    const char* pass;
+};
+
+#ifdef DARGY_KNOWN_WIFIS
+constexpr KnownWifi kKnownWifis[] = DARGY_KNOWN_WIFIS;
+constexpr size_t kKnownWifiCount = sizeof(kKnownWifis) / sizeof(kKnownWifis[0]);
+#else
+constexpr KnownWifi kKnownWifis[] = {};
+constexpr size_t kKnownWifiCount = 0;
+#endif
+
+size_t g_known_wifi_index = 0;
+
+bool useKnownWifis() {
+    return kKnownWifiCount > 0 && (g_cfg.wifi_ssid.empty() || g_cfg.wifi_ssid == "Dargy-AP");
+}
+
+void currentWifiCredentials(const char*& out_ssid, const char*& out_pass) {
+    if (useKnownWifis()) {
+        size_t idx = g_known_wifi_index % kKnownWifiCount;
+        out_ssid = kKnownWifis[idx].ssid;
+        out_pass = kKnownWifis[idx].pass;
+        return;
+    }
+    out_ssid = g_cfg.wifi_ssid.c_str();
+    out_pass = g_cfg.wifi_pass.c_str();
+}
+
+void advanceKnownWifi() {
+    if (useKnownWifis() && kKnownWifiCount > 1) {
+        g_known_wifi_index = (g_known_wifi_index + 1) % kKnownWifiCount;
+    }
+}
 
 bool g_camera_ready = false;
 String g_last_error;
@@ -648,7 +687,10 @@ void setup() {
 
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    if (!g_cfg.wifi_ssid.empty()) {
+    const char* init_ssid = "";
+    const char* init_pass = "";
+    currentWifiCredentials(init_ssid, init_pass);
+    if (init_ssid && init_ssid[0] != '\0') {
         if (g_cfg.use_static_ip && !g_cfg.static_ip.empty() && !g_cfg.gateway.empty()) {
             IPAddress lip, gw, sn;
             if (lip.fromString(g_cfg.static_ip.c_str()) && gw.fromString(g_cfg.gateway.c_str()) &&
@@ -661,7 +703,8 @@ void setup() {
                 }
             }
         }
-        WiFi.begin(g_cfg.wifi_ssid.c_str(), g_cfg.wifi_pass.c_str());
+        Serial.printf("[Cam] Connecting Wi-Fi to '%s'...\n", init_ssid);
+        WiFi.begin(init_ssid, init_pass);
         g_last_wifi_attempt_ms = millis();
     }
 
@@ -855,7 +898,7 @@ void loop() {
 
     if (WiFi.status() != WL_CONNECTED) {
         g_registered = false;
-        if (!g_cfg.wifi_ssid.empty() && (now - g_last_wifi_attempt_ms) >= 10000) {
+        if ((!g_cfg.wifi_ssid.empty() || kKnownWifiCount > 0) && (now - g_last_wifi_attempt_ms) >= 10000) {
             g_last_wifi_attempt_ms = now;
             WiFi.disconnect();
             if (g_using_static_ip) {
@@ -863,7 +906,14 @@ void loop() {
                 g_using_static_ip = false;
                 WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
             }
-            WiFi.begin(g_cfg.wifi_ssid.c_str(), g_cfg.wifi_pass.c_str());
+            advanceKnownWifi();
+            const char* retry_ssid = "";
+            const char* retry_pass = "";
+            currentWifiCredentials(retry_ssid, retry_pass);
+            if (retry_ssid && retry_ssid[0] != '\0') {
+                Serial.printf("[Cam] Retrying Wi-Fi '%s'...\n", retry_ssid);
+                WiFi.begin(retry_ssid, retry_pass);
+            }
         }
     } else {
         ensureOtaStarted();
