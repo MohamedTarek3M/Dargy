@@ -428,6 +428,61 @@ html.theme-animating th {
   transition: opacity 220ms var(--ease-settle), transform 320ms var(--ease-settle);
 }
 .img-frame.swapping { opacity: 0.2; transform: scale(1.025); }
+.cam-state {
+  position: absolute; inset: 0; z-index: 2;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .55rem;
+  background: radial-gradient(circle at 50% 42%, rgba(30, 41, 59, 0.92), rgba(11, 15, 25, 0.98));
+  color: #e2e8f0; text-align: center; padding: 1.25rem;
+  transition: opacity 240ms var(--ease-settle);
+}
+.cam-state.hidden { opacity: 0; pointer-events: none; }
+.cam-state-icon {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #94a3b8;
+}
+.cam-state.is-offline .cam-state-icon {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #f87171;
+}
+.cam-spinner {
+  width: 24px; height: 24px; border-radius: 50%;
+  border: 2.5px solid rgba(56, 189, 248, 0.2);
+  border-top-color: #38bdf8;
+  animation: camSpin 0.8s linear infinite;
+}
+.cam-state-title { font-size: .92rem; font-weight: 600; letter-spacing: .01em; color: #f8fafc; }
+.cam-state-sub { font-size: .76rem; color: #94a3b8; max-width: 260px; line-height: 1.4; }
+@keyframes camSpin { to { transform: rotate(360deg); } }
+.dropzone {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .3rem;
+  min-height: 92px; padding: .9rem 1rem;
+  border: 1.5px dashed var(--border-strong, #64748b);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2, rgba(148, 163, 184, 0.06));
+  color: var(--muted, #94a3b8);
+  text-align: center; cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+.dropzone:hover, .dropzone.is-dragover {
+  border-color: var(--accent, #0284c7);
+  background: rgba(56, 189, 248, 0.09);
+  color: var(--text, #f8fafc);
+}
+.dropzone.has-file {
+  border-style: solid;
+  border-color: var(--ok, #16a34a);
+  background: rgba(22, 163, 74, 0.08);
+}
+.dropzone input[type="file"] {
+  position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+}
+.dropzone-title { font-size: .84rem; font-weight: 600; color: var(--text, #f8fafc); pointer-events: none; }
+.dropzone-sub { font-size: .74rem; color: var(--muted, #94a3b8); pointer-events: none; }
 .cam-tag {
   position: absolute; right: .5rem; top: .45rem; z-index: 3;
   background: rgba(8, 10, 15, 0.92); color: #f8fafc;

@@ -794,12 +794,22 @@
     const hasStream = !!(isHub && S.dash.stream_available);
     const mode = hasStream ? S.camMode : (isHub && S.camMode === 'annotated' ? 'annotated' : 'snapshot');
     let frameHtml = `<div class="empty-box" style="border:none">No snapshot captured from ESP32-CAM yet.</div>`;
+    let camStateHtml = '';
+    const camSub = c.ip ? `${esc(c.camera_model)} · ${esc(c.ip)}` : 'Waiting for camera IP';
+    const noSigIcon = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M10.5 5H14a2 2 0 0 1 2 2v3.3l4-2.3v8l-1.5-.9"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
     if (mode === 'stream' && hasStream) {
-      frameHtml = `<img class="img-frame" src="/api/camera/stream?t=${Date.now()}" alt="Live camera stream">`;
+      const offline = !c.online;
+      frameHtml = `<img class="img-frame" id="cam-live-img" src="/api/camera/stream?t=${Date.now()}" alt="Live camera stream">`;
+      camStateHtml = `
+        <div class="cam-state${offline ? ' is-offline' : ''}" id="cam-state-overlay">
+          <div class="cam-state-icon">${offline ? noSigIcon : '<div class="cam-spinner"></div>'}</div>
+          <div class="cam-state-title" id="cam-state-title">${offline ? 'No signal' : 'Connecting to camera...'}</div>
+          <div class="cam-state-sub" id="cam-state-sub">${offline ? 'ESP32-CAM is offline. Waiting for heartbeat...' : camSub}</div>
+        </div>`;
     } else if (mode === 'annotated' && c.latest_capture_id) {
-      frameHtml = `<img class="img-frame" src="/api/camera/annotated.jpg?t=${c.latest_capture_ts}" alt="Annotated CV capture">`;
+      frameHtml = `<img class="img-frame" id="cam-live-img" src="/api/camera/annotated.jpg?t=${c.latest_capture_ts}" alt="Annotated CV capture">`;
     } else if (c.latest_capture_id) {
-      frameHtml = `<img class="img-frame" src="/api/camera/latest.jpg?t=${c.latest_capture_ts}" alt="Latest camera capture">`;
+      frameHtml = `<img class="img-frame" id="cam-live-img" src="/api/camera/latest.jpg?t=${c.latest_capture_ts}" alt="Latest camera capture">`;
     }
 
     const recStatusLabel = (s) => s === 'needs_verification' ? 'Needs review' : (s ? s.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()) : 'Unknown');
@@ -843,7 +853,7 @@
             ${hasStream ? `<button class="${mode === 'stream' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-live" type="button">Live stream</button>` : ''}
             <button class="${mode === 'annotated' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-ann" type="button">CV overlay</button>
           </div>` : ''}
-          <div class="cam-box" id="cam-view-box" style="--led-level:${S.dash && S.dash.drawer && S.dash.drawer.led_on ? Math.max(0.18, S.dash.drawer.led_brightness / 100).toFixed(2) : 0}">${frameHtml}<div class="cam-reticle" aria-hidden="true"></div><div class="cam-scan" aria-hidden="true"></div></div>
+          <div class="cam-box" id="cam-view-box" style="--led-level:${S.dash && S.dash.drawer && S.dash.drawer.led_on ? Math.max(0.18, S.dash.drawer.led_brightness / 100).toFixed(2) : 0}">${frameHtml}${camStateHtml}<div class="cam-reticle" aria-hidden="true"></div><div class="cam-scan" aria-hidden="true"></div></div>
           <p class="xs muted" style="margin:.65rem 0">Signal: ${c.rssi} dBm, free PSRAM ${(c.free_psram / 1024).toFixed(0)} KB. Vision: <strong>${isHub ? 'Laptop OpenCV + pHash/HSV active' : (c.external_cv_enabled ? (c.external_cv_available ? 'Online' : 'Configured but unreachable') : 'Manual review')}</strong>.</p>
           ${c.last_error ? `<div class="banner banner-err">${esc(c.last_error)}</div>` : ''}
           <div class="row-gap">
@@ -1210,7 +1220,13 @@
               </div>
             </div>
             <p class="xs muted" style="margin:.2rem 0 .65rem">Upload compiled <code>main_controller.ino.bin</code> (max 1.5 MB). Reboots automatically when verified.</p>
-            <div class="field"><input type="file" id="ota-main-file" accept=".bin" aria-label="Main ESP32 firmware binary"></div>
+            <div class="field">
+              <label class="dropzone" id="ota-main-drop" for="ota-main-file">
+                <input type="file" id="ota-main-file" accept=".bin" aria-label="Main ESP32 firmware binary">
+                <span class="dropzone-title" id="ota-main-drop-title">Drop main_controller.ino.bin here</span>
+                <span class="dropzone-sub" id="ota-main-drop-sub">or click to browse (.bin, max 1.5 MB)</span>
+              </label>
+            </div>
             <div class="row-gap">
               <button class="btn btn-sm" id="ota-main-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
               <span class="xs muted" id="ota-main-state"></span>
@@ -1228,7 +1244,13 @@
             </div>
             <p class="xs muted" style="margin:.2rem 0 .5rem">Upload compiled <code>camera_controller.ino.bin</code> (<code>min_spiffs</code>). Proxied through controller; token stays private.</p>
             <div class="field"><label for="ota-cam-ip">Camera IP (auto-detected if online)</label><input id="ota-cam-ip" value="${esc(S.cam && S.cam.ip ? S.cam.ip : '')}" placeholder="e.g. 172.16.147.13"></div>
-            <div class="field"><input type="file" id="ota-cam-file" accept=".bin" aria-label="ESP32-CAM firmware binary"></div>
+            <div class="field">
+              <label class="dropzone" id="ota-cam-drop" for="ota-cam-file">
+                <input type="file" id="ota-cam-file" accept=".bin" aria-label="ESP32-CAM firmware binary">
+                <span class="dropzone-title" id="ota-cam-drop-title">Drop camera_controller.ino.bin here</span>
+                <span class="dropzone-sub" id="ota-cam-drop-sub">or click to browse (.bin, min_spiffs)</span>
+              </label>
+            </div>
             <div class="row-gap">
               <button class="btn btn-sm" id="ota-cam-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
               <span class="xs muted" id="ota-cam-state"></span>
@@ -1296,6 +1318,37 @@
       if ($('cm-snap')) $('cm-snap').onclick = () => { S.camMode = 'snapshot'; S.renderedView = null; render(true); };
       if ($('cm-live')) $('cm-live').onclick = () => { S.camMode = 'stream'; S.renderedView = null; render(true); };
       if ($('cm-ann')) $('cm-ann').onclick = () => { S.camMode = 'annotated'; S.renderedView = null; render(true); };
+      const camImg = $('cam-live-img');
+      const camOverlay = $('cam-state-overlay');
+      if (camImg && camOverlay) {
+        const showNoSignal = (msg) => {
+          camOverlay.classList.remove('hidden');
+          camOverlay.classList.add('is-offline');
+          const icon = camOverlay.querySelector('.cam-state-icon');
+          if (icon) icon.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M10.5 5H14a2 2 0 0 1 2 2v3.3l4-2.3v8l-1.5-.9"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+          const title = $('cam-state-title');
+          const sub = $('cam-state-sub');
+          if (title) title.textContent = 'No signal';
+          if (sub && msg) sub.textContent = msg;
+        };
+        const timer = setTimeout(() => {
+          if (!camImg.complete || camImg.naturalWidth === 0) {
+            showNoSignal('No frame received yet. Retrying automatically...');
+          }
+        }, 6000);
+        camImg.onload = () => {
+          clearTimeout(timer);
+          camOverlay.classList.add('hidden');
+        };
+        camImg.onerror = () => {
+          clearTimeout(timer);
+          showNoSignal('Stream disconnected. Check camera power or Wi-Fi.');
+        };
+        if (camImg.complete && camImg.naturalWidth > 0) {
+          clearTimeout(timer);
+          camOverlay.classList.add('hidden');
+        }
+      }
       if ($('cam-cv-btn')) $('cam-cv-btn').onclick = () => withBtnBusy($('cam-cv-btn'), 'Analyzing...', () => {
         restartClass($('cam-view-box'), 'scanning');
         return api('/api/hub/analyze', { method: 'POST', json: {} }).then((r) => {
@@ -1384,6 +1437,46 @@
         f.text().then((txt) => api('/api/restore', { method: 'POST', json: JSON.parse(txt) }))
           .then(() => { toast('Backup restored', 'ok'); loadViewData(true); }).catch((err) => toast(err.message, 'err'));
       };
+      const bindDropzone = (dropId, inputId, titleId, subId, defaultTitle) => {
+        const dz = $(dropId), inp = $(inputId), tEl = $(titleId), sEl = $(subId);
+        if (!dz || !inp) return;
+        const updateLabel = (file) => {
+          if (file) {
+            dz.classList.add('has-file');
+            if (tEl) tEl.textContent = file.name;
+            if (sEl) sEl.textContent = `${(file.size / 1024).toFixed(1)} KB ready to upload`;
+          } else {
+            dz.classList.remove('has-file');
+            if (tEl) tEl.textContent = defaultTitle;
+            if (sEl) sEl.textContent = 'or click to browse (.bin)';
+          }
+        };
+        inp.addEventListener('change', () => updateLabel(inp.files && inp.files[0]));
+        ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => {
+          e.preventDefault(); e.stopPropagation(); dz.classList.add('is-dragover');
+        }));
+        ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => {
+          e.preventDefault(); e.stopPropagation(); dz.classList.remove('is-dragover');
+        }));
+        dz.addEventListener('drop', (e) => {
+          const files = e.dataTransfer && e.dataTransfer.files;
+          if (!files || !files.length) return;
+          const file = files[0];
+          if (!file.name.toLowerCase().endsWith('.bin')) {
+            toast('Please drop a compiled .bin firmware file', 'err');
+            return;
+          }
+          try {
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            inp.files = dt.files;
+          } catch (_) {}
+          updateLabel(file);
+        });
+      };
+      bindDropzone('ota-main-drop', 'ota-main-file', 'ota-main-drop-title', 'ota-main-drop-sub', 'Drop main_controller.ino.bin here');
+      bindDropzone('ota-cam-drop', 'ota-cam-file', 'ota-cam-drop-title', 'ota-cam-drop-sub', 'Drop camera_controller.ino.bin here');
+
       const startOta = async (target) => {
         const isMain = target === 'main';
         const fileEl = $(isMain ? 'ota-main-file' : 'ota-cam-file');
@@ -1625,13 +1718,23 @@
 
     if (S.dash) {
       $('sim-banner').classList.toggle('hidden', !S.dash.simulation_mode);
+      const hubB = $('hub-badge');
+      if (hubB) {
+        hubB.classList.toggle('hidden', !S.dash.hub_mode);
+        if (S.dash.hub_mode) {
+          hubB.textContent = 'Hub: ' + (S.dash.storage_engine === 'sqlite' ? 'SQLite' : 'Active');
+          hubB.classList.add('badge-info');
+        }
+      }
+      const prevBadgeEsp = S.prev.tbEsp;
+      const espOnline = !!(S.dash.system && S.dash.system.esp32_online);
+      S.prev.tbEsp = espOnline;
       const espB = $('esp-badge');
-      espB.textContent = S.dash.hub_mode
-        ? ('Hub: ' + (S.dash.storage_engine === 'sqlite' ? 'SQLite' : 'Active'))
-        : (S.dash.system.esp32_online ? 'Controller: Online' : 'Controller: Offline');
-      espB.classList.toggle('badge-info', !!S.dash.hub_mode);
-      espB.classList.toggle('badge-ok', !S.dash.hub_mode && !!S.dash.system.esp32_online);
-      espB.classList.toggle('badge-err', !S.dash.hub_mode && !S.dash.system.esp32_online);
+      espB.textContent = espOnline ? 'ESP32: Online' : 'ESP32: Offline';
+      espB.classList.remove('badge-info');
+      espB.classList.toggle('badge-ok', espOnline);
+      espB.classList.toggle('badge-err', !espOnline);
+      if (prevBadgeEsp !== undefined && prevBadgeEsp !== espOnline) restartClass(espB, 'state-snap');
       const prevBadgeDoor = S.prev.tbDoor;
       S.prev.tbDoor = S.dash.drawer.open;
       const drB = $('drawer-badge');
