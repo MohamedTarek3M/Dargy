@@ -24,6 +24,11 @@ String g_last_error;
 bool g_registered = false;
 bool g_ota_started = false;
 bool g_ota_auth_ok = false;
+bool g_ota_header_checked = false;
+bool g_ota_update_started = false;
+bool g_ota_update_ok = false;
+size_t g_ota_bytes_written = 0;
+String g_ota_error;
 bool g_using_static_ip = false;
 bool g_static_ip_tried = false;
 
@@ -662,7 +667,8 @@ void setup() {
 
     // Local HTTP endpoint so Main ESP32 or Laptop Hub can trigger capture or preview frames
     g_cam_server.on("/health", HTTP_GET, []() {
-        String json = String("{\"ok\":true,\"camera_ready\":") + (g_camera_ready ? "true" : "false") +
+        String json = String("{\"ok\":true,\"firmware_version\":\"") + CAM_FIRMWARE_VERSION +
+                      "\",\"camera_ready\":" + (g_camera_ready ? "true" : "false") +
                       ",\"free_heap\":" + String(ESP.getFreeHeap()) +
                       ",\"free_psram\":" + String(ESP.getFreePsram()) +
                       ",\"last_error\":\"" + g_last_error + "\"}";
@@ -738,22 +744,36 @@ void setup() {
     g_cam_server.on(
         "/update", HTTP_POST,
         []() {
+            g_cam_server.sendHeader("Connection", "close");
             if (!g_ota_auth_ok) {
-                g_cam_server.send(401, "text/plain", "Unauthorized: invalid device token");
+                g_cam_server.send(401, "application/json",
+                                  "{\"ok\":false,\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"Unauthorized: invalid device token\"}}");
                 return;
             }
-            bool ok = !Update.hasError();
-            g_cam_server.sendHeader("Connection", "close");
-            g_cam_server.send(ok ? 200 : 500, "text/plain",
-                              ok ? "OTA update successful. Rebooting..." : "OTA update failed");
-            if (ok) {
-                delay(400);
-                ESP.restart();
+            if (!g_ota_update_ok) {
+                String msg = g_ota_error.length() ? g_ota_error : String("OTA update failed");
+                msg.replace("\"", "'");
+                msg.replace("\n", " ");
+                msg.replace("\r", " ");
+                g_cam_server.send(400, "application/json",
+                                  String("{\"ok\":false,\"error\":{\"code\":\"OTA_FAILED\",\"message\":\"") + msg + "\"}}");
+                return;
             }
+            g_cam_server.send(200, "application/json",
+                              String("{\"ok\":true,\"target\":\"camera\",\"bytes\":") +
+                                  String(static_cast<unsigned>(g_ota_bytes_written)) +
+                                  ",\"rebooting\":true,\"message\":\"OTA update successful. Rebooting...\"}");
+            delay(400);
+            ESP.restart();
         },
         []() {
             HTTPUpload& upload = g_cam_server.upload();
             if (upload.status == UPLOAD_FILE_START) {
+                g_ota_header_checked = false;
+                g_ota_update_started = false;
+                g_ota_update_ok = false;
+                g_ota_bytes_written = 0;
+                g_ota_error = "";
                 String provided = g_cam_server.hasArg("token")
                                       ? g_cam_server.arg("token")
                                       : g_cam_server.header("X-Device-Token");
@@ -765,22 +785,53 @@ void setup() {
                 }
                 clearPendingUpload();
                 Serial.printf("[OTA] HTTP update start: %s\n", upload.filename.c_str());
-                if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-                    Update.printError(Serial);
+            } else if (upload.status == UPLOAD_FILE_WRITE && g_ota_auth_ok && g_ota_error.isEmpty()) {
+                if (upload.currentSize == 0) return;
+                if (!g_ota_header_checked) {
+                    g_ota_header_checked = true;
+                    if (upload.buf[0] != 0xE9) {
+                        g_ota_error = "Invalid ESP32-CAM firmware binary (missing 0xE9 header)";
+                        Serial.println("[OTA] " + g_ota_error);
+                        return;
+                    }
+                    esp_task_wdt_reset();
+                    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                        g_ota_error = Update.errorString();
+                        Update.printError(Serial);
+                        return;
+                    }
+                    g_ota_update_started = true;
                 }
-            } else if (upload.status == UPLOAD_FILE_WRITE && g_ota_auth_ok) {
                 esp_task_wdt_reset();
                 if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+                    g_ota_error = Update.errorString();
                     Update.printError(Serial);
+                    Update.abort();
+                    g_ota_update_started = false;
+                    return;
                 }
+                g_ota_bytes_written += upload.currentSize;
             } else if (upload.status == UPLOAD_FILE_END && g_ota_auth_ok) {
-                if (Update.end(true)) {
-                    Serial.printf("[OTA] HTTP update complete: %u bytes\n", static_cast<unsigned>(upload.totalSize));
+                if (g_ota_error.isEmpty() && g_ota_update_started && g_ota_bytes_written > 0) {
+                    esp_task_wdt_reset();
+                    if (Update.end(true)) {
+                        g_ota_update_ok = true;
+                        Serial.printf("[OTA] HTTP update complete: %u bytes\n", static_cast<unsigned>(g_ota_bytes_written));
+                    } else {
+                        g_ota_error = Update.errorString();
+                        Update.printError(Serial);
+                    }
                 } else {
-                    Update.printError(Serial);
+                    if (g_ota_update_started) Update.abort();
+                    if (g_ota_error.isEmpty()) g_ota_error = "Empty firmware upload";
                 }
+                g_ota_update_started = false;
             } else if (upload.status == UPLOAD_FILE_ABORTED && g_ota_auth_ok) {
-                Update.abort();
+                if (g_ota_update_started) {
+                    Update.abort();
+                    g_ota_update_started = false;
+                }
+                g_ota_error = "Upload aborted";
             }
         });
     static const char* ota_headers[] = {"X-Device-Token"};

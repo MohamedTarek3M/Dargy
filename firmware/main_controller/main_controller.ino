@@ -425,6 +425,26 @@ void setup() {
 
     g_router = new ApiRouter(g_cfg, g_storage, std::move(actions));
     g_web = new WebServerManager(*g_router, 80);
+    g_web->setOtaCallbacks({
+        [](const std::string& token) -> bool {
+            return g_cfg.verifyDashboardToken(token);
+        },
+        []() -> std::string {
+            return g_cam_state.ip_address;
+        },
+        []() -> std::string {
+            return g_cfg.config().auth.cam_token;
+        },
+        [](const std::string& event_type, const std::string& detail) {
+            EventRecord evt;
+            evt.ts = millis() / 1000ULL;
+            evt.drawer_id = DEFAULT_DRAWER_ID;
+            evt.type = event_type;
+            evt.source = "user";
+            evt.detail = detail;
+            g_storage.appendEvent(evt);
+        }
+    });
 
     g_ws.setOnConnectSnapshot([]() -> std::string {
         return g_router ? g_router->buildTelemetryWsJson(DEFAULT_DRAWER_ID) : "";

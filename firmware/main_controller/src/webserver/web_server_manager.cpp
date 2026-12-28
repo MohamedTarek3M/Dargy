@@ -3,11 +3,20 @@
 #ifdef ARDUINO
 
 #include <LittleFS.h>
+#include <Update.h>
+#include <esp_task_wdt.h>
 #include <cctype>
+#include <cstdlib>
+
+#include "../utils/mini_json.h"
 
 namespace dargy {
 
 namespace {
+
+constexpr size_t MAIN_OTA_MAX_BYTES = 0x180000;  // 1.5 MB OTA partition (partitions.csv)
+constexpr size_t CAM_OTA_MAX_BYTES  = 0x200000;  // 2.0 MB sanity ceiling for proxy
+constexpr const char* CAM_OTA_BOUNDARY = "----DargyOtaProxy8f3a1c2b";
 
 const char* COLLECTED_HEADERS[] = {
     "Authorization",
@@ -17,6 +26,8 @@ const char* COLLECTED_HEADERS[] = {
     "X-Request-ID",
     "X-Drawer-ID",
     "X-Trigger",
+    "X-Firmware-Size",
+    "X-Target-IP",
     "Content-Type",
     "Content-Length"
 };
@@ -77,8 +88,371 @@ void WebServerManager::begin() {
         },
         [this]() { handleUploadChunk(storage_limits::MAX_CAPTURE_BYTES); });
 
+    // Wireless self-OTA endpoint for Main ESP32 (streams straight into inactive OTA partition)
+    server_.on(
+        "/api/ota/main", HTTP_POST,
+        [this]() { handleMainOtaDone(); },
+        [this]() { handleMainOtaUpload(); });
+
+    // Streaming wireless OTA proxy for ESP32-CAM (zero full-binary RAM buffering; keeps cam_token secret)
+    server_.on(
+        "/api/ota/camera", HTTP_POST,
+        [this]() { handleCamOtaDone(); },
+        [this]() { handleCamOtaUpload(); });
+
     server_.onNotFound([this]() { handleStaticOrNotFound(); });
     server_.begin();
+}
+
+std::string WebServerManager::extractDashboardToken() {
+    if (server_.hasHeader("Authorization")) {
+        std::string auth = toLowerCopy(server_.header("Authorization"));
+        if (auth.size() > 7 && auth.compare(0, 7, "bearer ") == 0) {
+            return std::string(server_.header("Authorization").c_str()).substr(7);
+        }
+    }
+    if (server_.hasHeader("X-Dargy-Token")) {
+        return std::string(server_.header("X-Dargy-Token").c_str());
+    }
+    return "";
+}
+
+void WebServerManager::sendOtaError(int status, const char* code, const std::string& message) {
+    json::Builder jb(256);
+    jb.beginObject();
+    jb.keyValue("ok", false);
+    jb.key("error");
+    jb.beginObject();
+    jb.keyValue("code", code);
+    jb.keyValue("message", message);
+    jb.endObject();
+    jb.endObject();
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.sendHeader("Connection", "close");
+    server_.send(status, "application/json", jb.str().c_str());
+}
+
+void WebServerManager::handleMainOtaUpload() {
+    HTTPUpload& upload = server_.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+        ota_auth_ok_ = !ota_cb_.authorize_dashboard || ota_cb_.authorize_dashboard(extractDashboardToken());
+        ota_header_checked_ = false;
+        ota_started_ = false;
+        ota_ok_ = false;
+        ota_http_status_ = 400;
+        ota_bytes_ = 0;
+        ota_error_.clear();
+        if (!ota_auth_ok_) {
+            Serial.println("[OTA] Main update rejected: unauthorized");
+            return;
+        }
+        if (server_.hasHeader("X-Firmware-Size")) {
+            long declared = server_.header("X-Firmware-Size").toInt();
+            if (declared > static_cast<long>(MAIN_OTA_MAX_BYTES)) {
+                ota_http_status_ = 413;
+                ota_error_ = "Firmware exceeds 1.5 MB OTA partition";
+                return;
+            }
+        }
+        Serial.printf("[OTA] Main update start: %s\n", upload.filename.c_str());
+    } else if (upload.status == UPLOAD_FILE_WRITE && ota_auth_ok_ && ota_error_.empty()) {
+        if (upload.currentSize == 0) return;
+        if (!ota_header_checked_) {
+            ota_header_checked_ = true;
+            if (upload.buf[0] != 0xE9) {
+                ota_error_ = "Invalid ESP32 firmware binary (missing 0xE9 header)";
+                Serial.println("[OTA] " + String(ota_error_.c_str()));
+                return;
+            }
+            esp_task_wdt_reset();
+            if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                ota_error_ = Update.errorString();
+                Update.printError(Serial);
+                return;
+            }
+            ota_started_ = true;
+        }
+        if (ota_bytes_ + upload.currentSize > MAIN_OTA_MAX_BYTES) {
+            Update.abort();
+            ota_started_ = false;
+            ota_http_status_ = 413;
+            ota_error_ = "Firmware exceeds 1.5 MB OTA partition";
+            return;
+        }
+        esp_task_wdt_reset();
+        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+            ota_error_ = Update.errorString();
+            Update.printError(Serial);
+            Update.abort();
+            ota_started_ = false;
+            return;
+        }
+        ota_bytes_ += upload.currentSize;
+    } else if (upload.status == UPLOAD_FILE_END && ota_auth_ok_) {
+        if (ota_error_.empty() && ota_started_ && ota_bytes_ > 0) {
+            esp_task_wdt_reset();
+            if (Update.end(true)) {
+                ota_ok_ = true;
+                Serial.printf("[OTA] Main update complete: %u bytes\n", static_cast<unsigned>(ota_bytes_));
+            } else {
+                ota_error_ = Update.errorString();
+                Update.printError(Serial);
+            }
+        } else {
+            if (ota_started_) Update.abort();
+            if (ota_error_.empty()) ota_error_ = "Empty firmware upload";
+        }
+        ota_started_ = false;
+    } else if (upload.status == UPLOAD_FILE_ABORTED && ota_auth_ok_) {
+        if (ota_started_) {
+            Update.abort();
+            ota_started_ = false;
+        }
+        ota_error_ = "Upload aborted";
+    }
+}
+
+void WebServerManager::handleMainOtaDone() {
+    ++request_count_;
+    if (!ota_auth_ok_) {
+        sendOtaError(401, "UNAUTHORIZED", "Missing or invalid dashboard authorization token");
+        return;
+    }
+    if (!ota_ok_) {
+        sendOtaError(ota_http_status_, ota_http_status_ == 413 ? "PAYLOAD_TOO_LARGE" : "OTA_FAILED",
+                     ota_error_.empty() ? "Main ESP32 OTA update failed" : ota_error_);
+        return;
+    }
+    if (ota_cb_.log_event) {
+        ota_cb_.log_event("ota_updated", "Main ESP32 firmware updated (" + std::to_string(ota_bytes_) + " B)");
+    }
+    json::Builder jb(192);
+    jb.beginObject();
+    jb.keyValue("ok", true);
+    jb.keyValue("target", "main");
+    jb.keyValue("bytes", static_cast<uint64_t>(ota_bytes_));
+    jb.keyValue("rebooting", true);
+    jb.endObject();
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.sendHeader("Connection", "close");
+    server_.send(200, "application/json", jb.str().c_str());
+    delay(500);
+    ESP.restart();
+}
+
+void WebServerManager::resetCamOtaSocket() {
+    if (cam_ota_client_.connected()) {
+        cam_ota_client_.stop();
+    }
+    cam_ota_started_ = false;
+}
+
+void WebServerManager::handleCamOtaUpload() {
+    HTTPUpload& upload = server_.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+        resetCamOtaSocket();
+        cam_ota_auth_ok_ = !ota_cb_.authorize_dashboard || ota_cb_.authorize_dashboard(extractDashboardToken());
+        cam_ota_header_checked_ = false;
+        cam_ota_ok_ = false;
+        cam_ota_http_status_ = 400;
+        cam_ota_expected_size_ = 0;
+        cam_ota_bytes_ = 0;
+        cam_ota_target_ip_.clear();
+        cam_ota_tail_.clear();
+        cam_ota_error_.clear();
+        if (!cam_ota_auth_ok_) {
+            Serial.println("[OTA] Camera proxy rejected: unauthorized");
+            return;
+        }
+        if (server_.hasHeader("X-Target-IP") && !server_.header("X-Target-IP").isEmpty()) {
+            cam_ota_target_ip_ = std::string(server_.header("X-Target-IP").c_str());
+        } else if (server_.hasArg("cam_ip") && !server_.arg("cam_ip").isEmpty()) {
+            cam_ota_target_ip_ = std::string(server_.arg("cam_ip").c_str());
+        } else if (ota_cb_.get_cam_ip) {
+            cam_ota_target_ip_ = ota_cb_.get_cam_ip();
+        }
+        if (cam_ota_target_ip_.empty()) {
+            cam_ota_http_status_ = 503;
+            cam_ota_error_ = "ESP32-CAM IP unknown (camera offline). Enter its IP manually.";
+            return;
+        }
+        // Strip accidental scheme/path prefix if user typed http://x.x.x.x/
+        if (cam_ota_target_ip_.rfind("http://", 0) == 0) cam_ota_target_ip_.erase(0, 7);
+        size_t slash = cam_ota_target_ip_.find('/');
+        if (slash != std::string::npos) cam_ota_target_ip_.resize(slash);
+
+        std::string size_str;
+        if (server_.hasHeader("X-Firmware-Size")) {
+            size_str = std::string(server_.header("X-Firmware-Size").c_str());
+        } else if (server_.hasArg("size")) {
+            size_str = std::string(server_.arg("size").c_str());
+        }
+        unsigned long parsed_sz = std::strtoul(size_str.c_str(), nullptr, 10);
+        if (parsed_sz == 0) {
+            cam_ota_error_ = "Missing or invalid X-Firmware-Size header";
+            return;
+        }
+        if (parsed_sz > CAM_OTA_MAX_BYTES) {
+            cam_ota_http_status_ = 413;
+            cam_ota_error_ = "Firmware exceeds 2 MB ESP32-CAM upload limit";
+            return;
+        }
+        cam_ota_expected_size_ = static_cast<size_t>(parsed_sz);
+        Serial.printf("[OTA] Camera proxy start -> %s (%lu B)\n", cam_ota_target_ip_.c_str(), parsed_sz);
+    } else if (upload.status == UPLOAD_FILE_WRITE && cam_ota_auth_ok_ && cam_ota_error_.empty()) {
+        if (upload.currentSize == 0) return;
+        if (!cam_ota_header_checked_) {
+            cam_ota_header_checked_ = true;
+            if (upload.buf[0] != 0xE9) {
+                cam_ota_error_ = "Invalid ESP32-CAM firmware binary (missing 0xE9 header)";
+                return;
+            }
+            std::string head = std::string("--") + CAM_OTA_BOUNDARY + "\r\n" +
+                               "Content-Disposition: form-data; name=\"firmware\"; filename=\"camera_controller.ino.bin\"\r\n" +
+                               "Content-Type: application/octet-stream\r\n\r\n";
+            cam_ota_tail_ = std::string("\r\n--") + CAM_OTA_BOUNDARY + "--\r\n";
+            size_t total_len = head.size() + cam_ota_expected_size_ + cam_ota_tail_.size();
+
+            esp_task_wdt_reset();
+            if (!cam_ota_client_.connect(cam_ota_target_ip_.c_str(), 80, 4000)) {
+                cam_ota_http_status_ = 502;
+                cam_ota_error_ = "Could not connect to ESP32-CAM at " + cam_ota_target_ip_;
+                return;
+            }
+            cam_ota_client_.setTimeout(15000);
+            std::string req = "POST /update HTTP/1.1\r\n";
+            req += "Host: " + cam_ota_target_ip_ + "\r\n";
+            req += "Content-Type: multipart/form-data; boundary=" + std::string(CAM_OTA_BOUNDARY) + "\r\n";
+            req += "Content-Length: " + std::to_string(total_len) + "\r\n";
+            if (ota_cb_.get_cam_token) {
+                std::string tok = ota_cb_.get_cam_token();
+                if (!tok.empty()) req += "X-Device-Token: " + tok + "\r\n";
+            }
+            req += "Connection: close\r\n\r\n";
+            req += head;
+            if (cam_ota_client_.write(reinterpret_cast<const uint8_t*>(req.data()), req.size()) != req.size()) {
+                resetCamOtaSocket();
+                cam_ota_http_status_ = 502;
+                cam_ota_error_ = "Failed sending OTA header to ESP32-CAM";
+                return;
+            }
+            cam_ota_started_ = true;
+        }
+        if (cam_ota_bytes_ + upload.currentSize > cam_ota_expected_size_) {
+            resetCamOtaSocket();
+            cam_ota_error_ = "Upload exceeded declared X-Firmware-Size";
+            return;
+        }
+        size_t sent = 0;
+        uint32_t stall_start = millis();
+        while (sent < upload.currentSize) {
+            esp_task_wdt_reset();
+            size_t n = cam_ota_client_.write(upload.buf + sent, upload.currentSize - sent);
+            if (n == 0) {
+                if (!cam_ota_client_.connected() || (millis() - stall_start) > 10000) {
+                    resetCamOtaSocket();
+                    cam_ota_http_status_ = 502;
+                    cam_ota_error_ = "Connection to ESP32-CAM dropped during OTA transfer";
+                    return;
+                }
+                delay(2);
+                continue;
+            }
+            sent += n;
+            stall_start = millis();
+        }
+        cam_ota_bytes_ += upload.currentSize;
+    } else if (upload.status == UPLOAD_FILE_END && cam_ota_auth_ok_) {
+        if (!cam_ota_error_.empty() || !cam_ota_started_) {
+            resetCamOtaSocket();
+            if (cam_ota_error_.empty()) cam_ota_error_ = "Empty firmware upload";
+            return;
+        }
+        if (cam_ota_bytes_ != cam_ota_expected_size_) {
+            resetCamOtaSocket();
+            cam_ota_error_ = "Upload size mismatch";
+            return;
+        }
+        cam_ota_client_.write(reinterpret_cast<const uint8_t*>(cam_ota_tail_.data()), cam_ota_tail_.size());
+        cam_ota_client_.flush();
+
+        // Wait up to 15s for ESP32-CAM to finish Update.end(true) and send HTTP status.
+        std::string resp;
+        uint32_t start = millis();
+        while ((millis() - start) < 15000) {
+            esp_task_wdt_reset();
+            while (cam_ota_client_.available() && resp.size() < 1024) {
+                resp += static_cast<char>(cam_ota_client_.read());
+            }
+            if (!cam_ota_client_.connected() && !cam_ota_client_.available()) break;
+            if (resp.find("\r\n\r\n") != std::string::npos && !cam_ota_client_.available()) {
+                delay(30);
+                if (!cam_ota_client_.available()) break;
+            }
+            delay(10);
+        }
+        resetCamOtaSocket();
+
+        int status = 0;
+        if (resp.compare(0, 5, "HTTP/") == 0) {
+            size_t sp = resp.find(' ');
+            if (sp != std::string::npos) status = std::atoi(resp.c_str() + sp + 1);
+        }
+        if (status == 200) {
+            cam_ota_ok_ = true;
+            Serial.printf("[OTA] Camera proxy complete: %u bytes -> %s\n",
+                          static_cast<unsigned>(cam_ota_bytes_), cam_ota_target_ip_.c_str());
+        } else {
+            cam_ota_http_status_ = status > 0 ? status : 502;
+            size_t sep = resp.find("\r\n\r\n");
+            std::string body = (sep != std::string::npos) ? resp.substr(sep + 4) : "";
+            json::Value parsed;
+            if (!body.empty() && json::parse(body, parsed) && parsed.isObject()) {
+                if (const auto* e = parsed.get("error")) {
+                    if (e->isObject()) cam_ota_error_ = e->getString("message", "");
+                }
+            }
+            if (cam_ota_error_.empty()) {
+                cam_ota_error_ = status > 0
+                                     ? ("ESP32-CAM returned HTTP " + std::to_string(status))
+                                     : "No response from ESP32-CAM after upload";
+            }
+        }
+    } else if (upload.status == UPLOAD_FILE_ABORTED && cam_ota_auth_ok_) {
+        resetCamOtaSocket();
+        cam_ota_error_ = "Upload aborted";
+    }
+}
+
+void WebServerManager::handleCamOtaDone() {
+    ++request_count_;
+    if (!cam_ota_auth_ok_) {
+        sendOtaError(401, "UNAUTHORIZED", "Missing or invalid dashboard authorization token");
+        return;
+    }
+    if (!cam_ota_ok_) {
+        const char* code = cam_ota_http_status_ == 413
+                               ? "PAYLOAD_TOO_LARGE"
+                               : (cam_ota_http_status_ == 503 ? "CAMERA_UNAVAILABLE" : "OTA_FAILED");
+        sendOtaError(cam_ota_http_status_, code,
+                     cam_ota_error_.empty() ? "ESP32-CAM OTA update failed" : cam_ota_error_);
+        return;
+    }
+    if (ota_cb_.log_event) {
+        ota_cb_.log_event("ota_updated",
+                          "ESP32-CAM (" + cam_ota_target_ip_ + ") firmware updated (" +
+                              std::to_string(cam_ota_bytes_) + " B)");
+    }
+    json::Builder jb(256);
+    jb.beginObject();
+    jb.keyValue("ok", true);
+    jb.keyValue("target", "camera");
+    jb.keyValue("ip", cam_ota_target_ip_);
+    jb.keyValue("bytes", static_cast<uint64_t>(cam_ota_bytes_));
+    jb.keyValue("rebooting", true);
+    jb.endObject();
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.send(200, "application/json", jb.str().c_str());
 }
 
 void WebServerManager::loop() {
