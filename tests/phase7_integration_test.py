@@ -62,3 +62,53 @@ def test_optional_cv_sidecar_matching(tmp_path):
 
     with pytest.raises(Exception):
         lib.match_jpeg(b"not-a-jpeg")
+
+    # Sidecar uses Gemini fallback when pHash has no references
+    empty_lib = cv_server.ReferenceLibrary(tmp_path / "empty_refs")
+    gem_res = empty_lib.match_jpeg(
+        jpg,
+        gemini_fn=lambda _img, _items: {
+            "ok": True,
+            "item_name": "USB-C Cable",
+            "category": "Cables",
+            "item_id": "",
+            "estimated_count": 2,
+            "confidence": 0.85,
+            "engine": "gemini:gemini-3.8-flash",
+            "note": "USB-C Cable — coiled black cable",
+        },
+        cv_mode="auto",
+    )
+    assert gem_res["category"] == "Cables"
+    assert gem_res["engine"] == "gemini:gemini-3.8-flash"
+
+    # Sidecar falls back from Gemini 429 -> Ollama before local pHash
+    ol_res = empty_lib.match_jpeg(
+        jpg,
+        gemini_fn=lambda _img, _items: {"ok": False, "error": "Gemini rate limit reached (HTTP 429)"},
+        ollama_fn=lambda _img, _items: {
+            "ok": True,
+            "item_name": "USB-C Cable",
+            "category": "Cables",
+            "item_id": "",
+            "estimated_count": 1,
+            "confidence": 0.77,
+            "engine": "ollama:qwen2.5vl:3b",
+            "note": "USB-C Cable — black cable",
+        },
+        cv_mode="auto",
+    )
+    assert ol_res["engine"] == "ollama:qwen2.5vl:3b"
+    assert ol_res["category"] == "Cables"
+    assert "HTTP 429" in ol_res["note"]
+
+    # Sidecar falls back to local pHash cleanly when both AI tiers fail
+    fb_res = empty_lib.match_jpeg(
+        jpg,
+        gemini_fn=lambda _img, _items: {"ok": False, "error": "Gemini rate limit reached (HTTP 429)"},
+        ollama_fn=lambda _img, _items: {"ok": False, "error": "Ollama unreachable"},
+        cv_mode="auto",
+    )
+    assert fb_res["engine"] == "phash"
+    assert "HTTP 429" in fb_res["note"]
+    assert "Ollama unreachable" in fb_res["note"]
