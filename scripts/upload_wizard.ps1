@@ -48,38 +48,47 @@ function Save-LocalState {
 $State = Load-LocalState
 
 function Get-SerialPortsInfo {
-    $Results = @()
+    $ByPort = @{}
+
+    # 1. PnP Ports (most reliable for CH340 / CP210x / FTDI USB-UART bridges)
     try {
-        $CimPorts = Get-CimInstance Win32_SerialPort -ErrorAction Stop
-        foreach ($p in $CimPorts) {
-            $Results += [PSCustomObject]@{ Port = $p.DeviceID; Name = $p.Name }
+        $Pnp = Get-PnpDevice -Class Ports -Status OK -ErrorAction Stop
+        foreach ($d in $Pnp) {
+            if ($d.FriendlyName -match "\((COM\d+)\)") {
+                $PortId = $Matches[1].ToUpper()
+                $ByPort[$PortId] = [PSCustomObject]@{ Port = $PortId; Name = $d.FriendlyName }
+            }
         }
     } catch {}
 
-    if ($Results.Count -eq 0) {
-        try {
-            $Pnp = Get-PnpDevice -Class Ports -Status OK -ErrorAction Stop
-            foreach ($d in $Pnp) {
-                if ($d.FriendlyName -match "\((COM\d+)\)") {
-                    $Results += [PSCustomObject]@{ Port = $Matches[1]; Name = $d.FriendlyName }
-                }
+    # 2. Win32_SerialPort (adds any ports missed by PnP)
+    try {
+        $CimPorts = Get-CimInstance Win32_SerialPort -ErrorAction Stop
+        foreach ($p in $CimPorts) {
+            $PortId = "$($p.DeviceID)".ToUpper()
+            if (-not $ByPort.ContainsKey($PortId)) {
+                $ByPort[$PortId] = [PSCustomObject]@{ Port = $PortId; Name = $p.Name }
             }
-        } catch {}
-    }
+        }
+    } catch {}
 
-    if ($Results.Count -eq 0) {
+    # 3. Registry fallback (catches virtual/driver COM ports not exposed to WMI/PnP)
+    try {
         $Reg = Get-ItemProperty "HKLM:\HARDWARE\DEVICEMAP\SERIALCOMM" -ErrorAction SilentlyContinue
         if ($Reg) {
             foreach ($prop in $Reg.PSObject.Properties) {
                 if ($prop.Name -notmatch "^PS") {
-                    $Label = if ($prop.Name -match "BthModem") { "Bluetooth Serial" } else { $prop.Name }
-                    $Results += [PSCustomObject]@{ Port = "$($prop.Value)"; Name = $Label }
+                    $PortId = "$($prop.Value)".ToUpper()
+                    if (-not $ByPort.ContainsKey($PortId)) {
+                        $Label = if ($prop.Name -match "BthModem") { "Bluetooth Serial" } else { $prop.Name }
+                        $ByPort[$PortId] = [PSCustomObject]@{ Port = $PortId; Name = $Label }
+                    }
                 }
             }
         }
-    }
+    } catch {}
 
-    return ($Results | Sort-Object Port -Unique)
+    return ($ByPort.Values | Sort-Object { [int]($_.Port -replace '\D', '') })
 }
 
 function Select-ComPort {
@@ -91,9 +100,10 @@ function Select-ComPort {
         Write-Host "  (No COM ports detected. Plug in the board and check CH340 USB driver.)" -ForegroundColor Yellow
     } else {
         for ($i = 0; $i -lt $Ports.Count; $i++) {
-            $Hint = if ($Ports[$i].Name -match "CH340|CP210|USB|Serial") { "  <-- likely ESP32" } else { "" }
+            $Name = $Ports[$i].Name
+            $Hint = if ($Name -notmatch "Bluetooth" -and $Name -match "CH340|CH341|CP210|FTDI|USB|UART|Serial") { "  <-- likely ESP32" } else { "" }
             $Def  = if ($DefaultPort -and $Ports[$i].Port -eq $DefaultPort) { "  [last used]" } else { "" }
-            Write-Host ("  [{0}] {1}  -  {2}{3}{4}" -f ($i + 1), $Ports[$i].Port, $Ports[$i].Name, $Hint, $Def)
+            Write-Host ("  [{0}] {1}  -  {2}{3}{4}" -f ($i + 1), $Ports[$i].Port, $Name, $Hint, $Def)
         }
     }
     Write-Host ""
