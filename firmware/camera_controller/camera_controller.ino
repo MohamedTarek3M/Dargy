@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <Update.h>
@@ -25,6 +26,10 @@ WebServer g_cam_server(80);
 struct KnownWifi {
     const char* ssid;
     const char* pass;
+    const char* static_ip;
+    const char* gateway;
+    const char* subnet;
+    bool is_hotspot;
 };
 
 #ifdef DARGY_KNOWN_WIFIS
@@ -41,15 +46,23 @@ bool useKnownWifis() {
     return kKnownWifiCount > 0 && (g_cfg.wifi_ssid.empty() || g_cfg.wifi_ssid == "Dargy-AP");
 }
 
-void currentWifiCredentials(const char*& out_ssid, const char*& out_pass) {
+void currentWifiCredentials(const char*& out_ssid, const char*& out_pass,
+                            const char*& out_gateway, const char*& out_subnet,
+                            bool& out_is_hotspot) {
     if (useKnownWifis()) {
         size_t idx = g_known_wifi_index % kKnownWifiCount;
         out_ssid = kKnownWifis[idx].ssid;
         out_pass = kKnownWifis[idx].pass;
+        out_gateway = kKnownWifis[idx].gateway;
+        out_subnet = kKnownWifis[idx].subnet;
+        out_is_hotspot = kKnownWifis[idx].is_hotspot;
         return;
     }
     out_ssid = g_cfg.wifi_ssid.c_str();
     out_pass = g_cfg.wifi_pass.c_str();
+    out_gateway = g_cfg.gateway.c_str();
+    out_subnet = g_cfg.subnet.empty() ? "255.255.255.0" : g_cfg.subnet.c_str();
+    out_is_hotspot = (g_cfg.gateway == "172.16.147.1");
 }
 
 void advanceKnownWifi() {
@@ -59,8 +72,10 @@ void advanceKnownWifi() {
 }
 
 bool g_camera_ready = false;
+String g_cam_init_error;
 String g_last_error;
 bool g_registered = false;
+uint32_t g_last_mdns_try_ms = 0;
 bool g_ota_started = false;
 bool g_ota_auth_ok = false;
 bool g_ota_header_checked = false;
@@ -75,15 +90,47 @@ constexpr const char* OTA_HTML =
     "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Dargy ESP32-CAM OTA</title>"
     "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:grid;place-items:center;min-height:100vh;margin:0}"
-    ".box{background:#1e293b;border:1px solid #475569;border-radius:10px;padding:1.5rem;width:min(420px,92vw)}"
-    "input,button{width:100%;padding:.6rem;margin-top:.6rem;border-radius:6px;border:1px solid #64748b;box-sizing:border-box}"
-    "button{background:#38bdf8;color:#041e2e;font-weight:700;border:none;cursor:pointer}</style></head>"
+    ".box{background:#1e293b;border:1px solid #475569;border-radius:12px;padding:1.5rem;width:min(420px,92vw);box-sizing:border-box}"
+    "h2{margin:0 0 .4rem}"
+    "input[type=password],button{width:100%;padding:.65rem;margin-top:.7rem;border-radius:8px;border:1px solid #64748b;box-sizing:border-box;background:#0f172a;color:#f8fafc}"
+    "button{background:#38bdf8;color:#041e2e;font-weight:700;border:none;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}"
+    ".drop{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.25rem;min-height:110px;margin-top:.8rem;padding:1rem;border:1.5px dashed #64748b;border-radius:10px;background:rgba(15,23,42,.55);text-align:center;cursor:pointer;transition:.16s}"
+    ".drop:hover,.drop.over{border-color:#38bdf8;background:rgba(56,189,248,.1)}"
+    ".drop.ok{border-style:solid;border-color:#22c55e;background:rgba(34,197,94,.08)}"
+    ".drop input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}"
+    ".dt{font-size:.9rem;font-weight:600;color:#f8fafc}.ds{font-size:.78rem;color:#94a3b8}"
+    ".prog{display:none;height:10px;background:#0f172a;border:1px solid #475569;border-radius:999px;overflow:hidden;margin-top:.85rem}"
+    ".bar{height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#38bdf8);transition:width .12s}"
+    ".st{margin-top:.6rem;font-size:.82rem;color:#cbd5e1;min-height:1.1em;word-break:break-word}"
+    ".st.ok{color:#4ade80}.st.err{color:#f87171}</style></head>"
     "<body><div class='box'><h2>ESP32-CAM Wireless Update</h2>"
-    "<p style='font-size:.88rem;color:#cbd5e1'>Upload compiled <code>camera_controller.ino.bin</code> (min_spiffs partition).</p>"
-    "<form method='POST' action='/update' enctype='multipart/form-data'>"
-    "<input type='password' name='token' placeholder='Device token (if configured)'>"
-    "<input type='file' name='firmware' accept='.bin' required>"
-    "<button type='submit'>Upload &amp; Reboot</button></form></div></body></html>";
+    "<p style='font-size:.86rem;color:#cbd5e1;margin:0 0 .4rem'>Upload compiled <code>camera_controller.ino.bin</code> (min_spiffs).</p>"
+    "<form id='f' method='POST' action='/update' enctype='multipart/form-data'>"
+    "<input type='password' id='tok' name='token' placeholder='Device token (if configured)'>"
+    "<label class='drop' id='dz'><input type='file' id='fw' name='firmware' accept='.bin' required>"
+    "<span class='dt' id='dt'>Drop .bin file here</span><span class='ds' id='ds'>or click to browse</span></label>"
+    "<button id='btn' type='submit'>Upload &amp; Reboot</button>"
+    "<div class='prog' id='prog'><div class='bar' id='bar'></div></div>"
+    "<div class='st' id='st'></div></form></div>"
+    "<script>const dz=document.getElementById('dz'),fw=document.getElementById('fw'),dt=document.getElementById('dt'),ds=document.getElementById('ds'),"
+    "f=document.getElementById('f'),btn=document.getElementById('btn'),prog=document.getElementById('prog'),bar=document.getElementById('bar'),st=document.getElementById('st');"
+    "const setSt=(t,c)=>{st.textContent=t;st.className='st'+(c?' '+c:'');};"
+    "const show=x=>{if(!x)return;dz.classList.add('ok');dt.textContent=x.name;ds.textContent=(x.size/1024).toFixed(1)+' KB ready to upload';setSt('');};"
+    "fw.onchange=()=>show(fw.files[0]);"
+    "['dragenter','dragover'].forEach(e=>dz.addEventListener(e,ev=>{ev.preventDefault();dz.classList.add('over');}));"
+    "['dragleave','drop'].forEach(e=>dz.addEventListener(e,ev=>{ev.preventDefault();dz.classList.remove('over');}));"
+    "dz.ondrop=ev=>{const x=ev.dataTransfer.files[0];if(!x)return;if(!x.name.toLowerCase().endsWith('.bin')){ds.textContent='Please drop a .bin file';return;}"
+    "const d=new DataTransfer();d.items.add(x);fw.files=d.files;show(x);};"
+    "f.onsubmit=ev=>{ev.preventDefault();const x=fw.files[0];if(!x){setSt('Select a .bin file first.','err');return;}"
+    "btn.disabled=true;prog.style.display='block';bar.style.width='0%';setSt('Uploading 0%...');"
+    "const fd=new FormData(f),xhr=new XMLHttpRequest();xhr.open('POST','/update',true);xhr.timeout=120000;"
+    "xhr.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round((e.loaded/e.total)*100);bar.style.width=p+'%';"
+    "setSt(p<100?'Uploading '+p+'% ('+(e.loaded/1024).toFixed(0)+'/'+(e.total/1024).toFixed(0)+' KB)...':'Flashing & verifying...');}};"
+    "xhr.onload=()=>{btn.disabled=false;if(xhr.status>=200&&xhr.status<300){bar.style.width='100%';setSt('Update successful! ESP32-CAM is rebooting...','ok');}"
+    "else{setSt('Failed (HTTP '+xhr.status+'): '+(xhr.responseText||'Check token and .bin file'),'err');}};"
+    "xhr.onerror=()=>{btn.disabled=false;setSt('Upload failed: network connection lost.','err');};"
+    "xhr.ontimeout=()=>{btn.disabled=false;setSt('Upload failed: request timed out.','err');};"
+    "xhr.send(fd);};</script></body></html>";
 
 void clearPendingUpload();
 
@@ -227,8 +274,9 @@ bool initCamera() {
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
-        g_last_error = String("OV2640 init failed: 0x") + String(err, HEX);
-        Serial.println("[Cam] " + g_last_error);
+        g_cam_init_error = String("OV2640 init failed: 0x") + String(err, HEX);
+        g_last_error = g_cam_init_error;
+        Serial.println("[Cam] " + g_cam_init_error);
         g_camera_ready = false;
         return false;
     }
@@ -244,6 +292,7 @@ bool initCamera() {
     }
 
     g_camera_ready = true;
+    g_cam_init_error = "";
     g_last_error = "";
     Serial.printf("[Cam] OV2640 initialized (%s, PSRAM=%s)\n",
                   g_cfg.frame_size.c_str(), psramFound() ? "yes" : "no");
@@ -298,6 +347,26 @@ String mainUrl(const char* path) {
     return String("http://") + g_cfg.main_host.c_str() + ":" + String(g_cfg.main_port) + path;
 }
 
+bool tryDiscoverMainHost() {
+    if (WiFi.status() != WL_CONNECTED) return false;
+    uint32_t now = millis();
+    if (g_last_mdns_try_ms != 0 && (now - g_last_mdns_try_ms) < 8000) return false;
+    g_last_mdns_try_ms = now;
+
+    IPAddress resolved = MDNS.queryHost("dargy", 1500);
+    if (resolved && resolved != IPAddress(0, 0, 0, 0)) {
+        std::string ip_str = resolved.toString().c_str();
+        if (ip_str != g_cfg.main_host) {
+            Serial.printf("[Cam] mDNS discovered Main ESP32 at %s (was %s)\n",
+                          ip_str.c_str(), g_cfg.main_host.c_str());
+            g_cfg.main_host = ip_str;
+            saveConfig();
+            return true;
+        }
+    }
+    return false;
+}
+
 bool registerWithMain() {
     if (WiFi.status() != WL_CONNECTED || g_cfg.device_token.empty()) return false;
 
@@ -324,7 +393,39 @@ bool registerWithMain() {
         return true;
     }
     g_last_error = String("Register HTTP ") + String(code);
+    if (code < 0) {
+        tryDiscoverMainHost();
+    }
     return false;
+}
+
+camera_fb_t* captureHighResFrame() {
+    if (!g_camera_ready) return nullptr;
+    sensor_t* s = esp_camera_sensor_get();
+    framesize_t prev_fs = parseFrameSize(g_cfg.frame_size);
+    uint8_t prev_q = g_cfg.jpeg_quality;
+
+    if (s && psramFound()) {
+        // High-res capture (XGA 1024x768, quality 10) for accurate AI/CV detection
+        s->set_framesize(s, FRAMESIZE_XGA);
+        s->set_quality(s, 10);
+        esp_task_wdt_reset();
+    }
+
+    // Flush 2 old buffered frames so exposure & contents match current state
+    for (int i = 0; i < 2; ++i) {
+        camera_fb_t* stale = esp_camera_fb_get();
+        if (stale) esp_camera_fb_return(stale);
+    }
+
+    camera_fb_t* fb = esp_camera_fb_get();
+
+    if (s && psramFound()) {
+        // Restore live stream resolution/quality immediately
+        s->set_framesize(s, prev_fs);
+        s->set_quality(s, prev_q);
+    }
+    return fb;
 }
 
 bool captureToPending(const String& req_id, const String& trigger) {
@@ -345,13 +446,7 @@ bool captureToPending(const String& req_id, const String& trigger) {
     delay(g_cfg.settle_delay_ms);
     esp_task_wdt_reset();
 
-    // Flush 2 old buffered frames so exposure & contents match current state
-    for (int i = 0; i < 2; ++i) {
-        camera_fb_t* stale = esp_camera_fb_get();
-        if (stale) esp_camera_fb_return(stale);
-    }
-
-    camera_fb_t* fb = esp_camera_fb_get();
+    camera_fb_t* fb = captureHighResFrame();
     if (g_cfg.use_flash_led) {
         digitalWrite(cam_pins::FLASH_LED, LOW);
     }
@@ -558,6 +653,9 @@ void sendTelemetryHeartbeat() {
         }
     } else if (code == 401) {
         g_last_error = "Invalid device token";
+    } else if (code < 0) {
+        g_registered = false;
+        g_last_error = String("Telemetry HTTP ") + String(code);
     }
 }
 
@@ -689,12 +787,15 @@ void setup() {
     WiFi.setAutoReconnect(true);
     const char* init_ssid = "";
     const char* init_pass = "";
-    currentWifiCredentials(init_ssid, init_pass);
+    const char* init_gw = "";
+    const char* init_sn = "";
+    bool init_is_hotspot = false;
+    currentWifiCredentials(init_ssid, init_pass, init_gw, init_sn, init_is_hotspot);
     if (init_ssid && init_ssid[0] != '\0') {
-        if (g_cfg.use_static_ip && !g_cfg.static_ip.empty() && !g_cfg.gateway.empty()) {
+        if (g_cfg.use_static_ip && !g_cfg.static_ip.empty() && init_gw && init_gw[0] != '\0') {
             IPAddress lip, gw, sn;
-            if (lip.fromString(g_cfg.static_ip.c_str()) && gw.fromString(g_cfg.gateway.c_str()) &&
-                sn.fromString(g_cfg.subnet.empty() ? "255.255.255.0" : g_cfg.subnet.c_str())) {
+            if (lip.fromString(g_cfg.static_ip.c_str()) && gw.fromString(init_gw) &&
+                sn.fromString((init_sn && init_sn[0] != '\0') ? init_sn : "255.255.255.0")) {
                 if (WiFi.config(lip, gw, sn, gw)) {
                     g_using_static_ip = true;
                     g_static_ip_tried = true;
@@ -702,8 +803,11 @@ void setup() {
                                   lip.toString().c_str(), gw.toString().c_str());
                 }
             }
+        } else {
+            WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
         }
-        Serial.printf("[Cam] Connecting Wi-Fi to '%s'...\n", init_ssid);
+        Serial.printf("[Cam] Connecting Wi-Fi to '%s' (%s, gw=%s)...\n",
+                      init_ssid, init_is_hotspot ? "hotspot" : "router", init_gw);
         WiFi.begin(init_ssid, init_pass);
         g_last_wifi_attempt_ms = millis();
     }
@@ -712,18 +816,22 @@ void setup() {
     g_cam_server.on("/health", HTTP_GET, []() {
         String json = String("{\"ok\":true,\"firmware_version\":\"") + CAM_FIRMWARE_VERSION +
                       "\",\"camera_ready\":" + (g_camera_ready ? "true" : "false") +
+                      ",\"camera_error\":\"" + g_cam_init_error +
+                      "\",\"main_host\":\"" + g_cfg.main_host.c_str() +
+                      "\",\"registered\":" + (g_registered ? "true" : "false") +
                       ",\"free_heap\":" + String(ESP.getFreeHeap()) +
                       ",\"free_psram\":" + String(ESP.getFreePsram()) +
                       ",\"last_error\":\"" + g_last_error + "\"}";
         g_cam_server.send(200, "application/json", json);
     });
-    // Single live JPEG frame for Laptop Hub preview / polling (does not touch flash or upload queue)
+    // Single live JPEG frame for Laptop Hub preview / polling (pass ?hd=1 for high-res AI capture)
     g_cam_server.on("/jpg", HTTP_GET, []() {
         if (!g_camera_ready) {
             g_cam_server.send(503, "text/plain", "Camera not ready");
             return;
         }
-        camera_fb_t* fb = esp_camera_fb_get();
+        bool want_hd = g_cam_server.hasArg("hd") && g_cam_server.arg("hd") == "1";
+        camera_fb_t* fb = want_hd ? captureHighResFrame() : esp_camera_fb_get();
         if (!fb) {
             g_cam_server.send(500, "text/plain", "Capture failed");
             return;
@@ -909,9 +1017,13 @@ void loop() {
             advanceKnownWifi();
             const char* retry_ssid = "";
             const char* retry_pass = "";
-            currentWifiCredentials(retry_ssid, retry_pass);
+            const char* retry_gw = "";
+            const char* retry_sn = "";
+            bool retry_is_hotspot = false;
+            currentWifiCredentials(retry_ssid, retry_pass, retry_gw, retry_sn, retry_is_hotspot);
             if (retry_ssid && retry_ssid[0] != '\0') {
-                Serial.printf("[Cam] Retrying Wi-Fi '%s'...\n", retry_ssid);
+                Serial.printf("[Cam] Retrying Wi-Fi '%s' (%s, gw=%s)...\n",
+                              retry_ssid, retry_is_hotspot ? "hotspot" : "router", retry_gw);
                 WiFi.begin(retry_ssid, retry_pass);
             }
         }

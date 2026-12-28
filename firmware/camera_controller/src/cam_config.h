@@ -18,7 +18,7 @@ struct CamRuntimeConfig {
     std::string device_token;
     std::string drawer_id = "drawer-1";
     uint16_t settle_delay_ms = 450;
-    uint8_t jpeg_quality = 14;
+    uint8_t jpeg_quality = 12;
     std::string frame_size = "VGA";
     bool vflip = false;
     bool hmirror = false;
