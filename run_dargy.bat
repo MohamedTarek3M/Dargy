@@ -43,9 +43,26 @@ goto select_ai
 
 :setup_esp32
 set "MODE=esp32"
-set "INPUT_ESP="
-set /p "INPUT_ESP=Main ESP32 URL [%ESP32_URL%]: "
-if not "%INPUT_ESP%"=="" set "ESP32_URL=%INPUT_ESP%"
+echo.
+echo   ESP32 Network Preset:
+echo   [1] Auto mDNS - http://dargy.local (Router or Hotspot DHCP, default)
+echo   [2] Static IP - http://172.16.147.12 (only if WIFI_IP_n is set)
+echo   [3] Dargy-AP  - http://192.168.4.1 (fallback SoftAP)
+echo   [4] Custom URL
+echo.
+set "NET_CHOICE="
+set /p "NET_CHOICE=Select network preset [1-4, default 1]: "
+if "%NET_CHOICE%"=="2" (
+    set "ESP32_URL=http://172.16.147.12"
+) else if "%NET_CHOICE%"=="3" (
+    set "ESP32_URL=http://192.168.4.1"
+) else if "%NET_CHOICE%"=="4" (
+    set "INPUT_ESP="
+    set /p "INPUT_ESP=Main ESP32 URL [%ESP32_URL%]: "
+    if not "%INPUT_ESP%"=="" set "ESP32_URL=%INPUT_ESP%"
+) else (
+    set "ESP32_URL=http://dargy.local"
+)
 set /p "CAM_URL=Optional ESP32-CAM URL (leave blank to auto-detect): "
 
 :select_ai
@@ -110,6 +127,7 @@ if not errorlevel 1 (
 echo.
 echo ========================================
 echo   Dargy Mode   : %MODE%
+if /i "%MODE%"=="esp32" echo   Main ESP32   : %ESP32_URL%
 echo   Dashboard    : http://127.0.0.1:%PORT%
 echo   Vision Mode  : %AI_MODE%
 echo   Gemini Flash : %GEMINI_OK% (%GEMINI_MODEL%)
