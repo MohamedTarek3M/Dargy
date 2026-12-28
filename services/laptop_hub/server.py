@@ -23,15 +23,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import math
+import os
 from pathlib import Path
 import random
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -43,9 +46,74 @@ if str(ROOT / "scripts") not in sys.path:
 from demo_dashboard_server import render_simulated_drawer_jpeg  # noqa: E402
 from services.laptop_hub.db import HubDatabase  # noqa: E402
 from services.laptop_hub import vision  # noqa: E402
+from services import gemini_vision, ollama_vision  # noqa: E402
 
 DASHBOARD_SRC = ROOT / "dashboard" / "src"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAIN_OTA_MAX_BYTES = 0x180000  # 1.5 MB OTA slot
+CAM_OTA_MAX_BYTES = 0x200000   # 2.0 MB upload ceiling
+MAX_OTA_REQUEST_BYTES = 0x280000
+
+
+def _parse_multipart_ota(body: bytes, content_type: str) -> Tuple[bytes, str]:
+    """Extract (firmware_bytes, optional_cam_ip) from multipart/form-data or raw octet-stream."""
+    ct_lower = (content_type or "").lower()
+    if "multipart/form-data" not in ct_lower:
+        return body, ""
+    boundary = ""
+    for part in content_type.split(";"):
+        part = part.strip()
+        if part.lower().startswith("boundary="):
+            boundary = part.split("=", 1)[1].strip().strip('"')
+            break
+    if not boundary:
+        return b"", ""
+    delim = ("--" + boundary).encode("ascii", errors="ignore")
+    fw_bytes = b""
+    cam_ip = ""
+    for chunk in body.split(delim):
+        if not chunk or chunk in (b"--", b"--\r\n", b"\r\n"):
+            continue
+        if chunk.startswith(b"\r\n"):
+            chunk = chunk[2:]
+        sep = chunk.find(b"\r\n\r\n")
+        if sep < 0:
+            continue
+        hdr_text = chunk[:sep].decode("utf-8", errors="ignore")
+        payload = chunk[sep + 4:]
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        hdr_lower = hdr_text.lower()
+        if 'name="firmware"' in hdr_lower:
+            fw_bytes = payload
+        elif 'name="cam_ip"' in hdr_lower:
+            cam_ip = payload.decode("utf-8", errors="ignore").strip()
+    return fw_bytes, cam_ip
+
+
+def _build_multipart_firmware(filename: str, fw_bytes: bytes) -> Tuple[str, bytes]:
+    boundary = "----DargyHubOta7c41b9e2"
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="firmware"; filename="{filename}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("ascii")
+    tail = f"\r\n--{boundary}--\r\n".encode("ascii")
+    return f"multipart/form-data; boundary={boundary}", head + fw_bytes + tail
+
+
+def _read_local_cam_token() -> str:
+    tok = os.environ.get("DARGY_CAM_TOKEN", "").strip()
+    if tok:
+        return tok
+    local_cfg = ROOT / ".dargy_local.json"
+    if local_cfg.is_file():
+        try:
+            data = json.loads(local_cfg.read_text(encoding="utf-8-sig"))
+            return str(data.get("cam_token", "") or "").strip()
+        except Exception:
+            pass
+    return ""
 
 
 def default_settings(mode: str) -> Dict[str, Any]:
@@ -116,6 +184,22 @@ class LaptopHubApp:
         self.lock = threading.RLock()
         self.http_requests = 0
         self.ws_clients = 0
+        self._ota_build_runner = None
+        self._ota_main_bin = ROOT / ".arduino_build" / "main" / "main_controller.ino.bin"
+        self._ota_cam_bin = ROOT / ".arduino_build" / "cam" / "camera_controller.ino.bin"
+        self.ota_job: Dict[str, Any] = {
+            "id": 0,
+            "running": False,
+            "target": "",
+            "stage": "idle",
+            "message": "",
+            "ok": None,
+            "error": "",
+            "log_tail": "",
+            "started_ts": 0,
+            "finished_ts": 0,
+            "results": {},
+        }
 
         self.db.seed_defaults_if_empty(default_settings(mode), seed_demo_items=(mode == "sim"))
 
@@ -258,7 +342,15 @@ class LaptopHubApp:
     def _store_and_analyze_jpeg(self, jpeg_bytes: bytes, trigger: str) -> Dict[str, Any]:
         cap_id = self.db.next_capture_id()
         refs = self.db.list_reference_files()
-        analysis = vision.analyze_capture(jpeg_bytes, refs)
+        known_items = [
+            {
+                "id": it["id"],
+                "name": it["name"],
+                "category": it.get("category", ""),
+            }
+            for it in self.db.list_items()
+        ]
+        analysis = vision.analyze_capture(jpeg_bytes, refs, known_items=known_items)
         ts_s = int(time.time())
         cap = self.db.store_capture(
             cap_id,
@@ -372,10 +464,311 @@ class LaptopHubApp:
                 "camera_online": self.cam_online,
             })
 
-    def handle_request(self, method: str, raw_path: str, body_bytes: bytes = b"") -> Tuple[int, str, bytes]:
+    def _forward_firmware_bytes(
+        self,
+        target: str,
+        fw_bytes: bytes,
+        headers: Dict[str, str],
+        override_cam_ip: str = "",
+    ) -> Tuple[int, str, bytes]:
+        def ok_json(obj: Any, status: int = 200) -> Tuple[int, str, bytes]:
+            return status, "application/json", json.dumps(obj).encode("utf-8")
+
+        def err_json(status: int, code: str, msg: str) -> Tuple[int, str, bytes]:
+            return status, "application/json", json.dumps({"ok": False, "error": {"code": code, "message": msg}}).encode("utf-8")
+
+        if self.mode != "esp32":
+            return err_json(409, "SIMULATION_MODE", "Connect a physical ESP32 controller (--mode esp32) to flash OTA firmware.")
+
+        hdr_l = {k.lower(): v for k, v in (headers or {}).items()}
+        if not fw_bytes:
+            return err_json(400, "OTA_FAILED", "No firmware binary uploaded (expected multipart field 'firmware').")
+        if fw_bytes[0] != 0xE9:
+            return err_json(400, "OTA_FAILED", f"Invalid ESP32 {target} firmware binary (missing 0xE9 header).")
+        max_bytes = MAIN_OTA_MAX_BYTES if target == "main" else CAM_OTA_MAX_BYTES
+        if len(fw_bytes) > max_bytes:
+            return err_json(413, "PAYLOAD_TOO_LARGE", f"Firmware exceeds {max_bytes} byte OTA limit.")
+
+        with self.lock:
+            esp32_url = self.esp32_url
+            cam_base = self.active_cam_stream_base()
+
+        filename = "main_controller.ino.bin" if target == "main" else "camera_controller.ino.bin"
+        ctype, payload = _build_multipart_firmware(filename, fw_bytes)
+
+        req_headers = {
+            "Content-Type": ctype,
+            "X-Firmware-Size": str(len(fw_bytes)),
+        }
+        if hdr_l.get("authorization"):
+            req_headers["Authorization"] = hdr_l["authorization"]
+        elif hdr_l.get("x-dargy-token"):
+            req_headers["X-Dargy-Token"] = hdr_l["x-dargy-token"]
+
+        target_url = ""
+        if target == "main":
+            if not esp32_url:
+                return err_json(503, "ESP32_OFFLINE", "Main ESP32 URL is not configured.")
+            target_url = esp32_url + "/api/ota/main"
+        else:
+            override_ip = (override_cam_ip or hdr_l.get("x-target-ip") or "").strip()
+            override_ip = override_ip.replace("http://", "").replace("https://", "").split("/", 1)[0]
+            cam_token = (hdr_l.get("x-device-token") or _read_local_cam_token()).strip()
+            if esp32_url:
+                # Prefer Main ESP32 proxy so authoritative NVS cam_token is used.
+                target_url = esp32_url + "/api/ota/camera"
+                if override_ip:
+                    req_headers["X-Target-IP"] = override_ip
+            elif override_ip or cam_base:
+                base = f"http://{override_ip}" if override_ip else cam_base
+                target_url = base + "/update"
+                if cam_token:
+                    req_headers["X-Device-Token"] = cam_token
+            else:
+                return err_json(503, "CAMERA_UNAVAILABLE", "ESP32-CAM IP unknown. Enter its IP manually.")
+
+        try:
+            req = urllib.request.Request(target_url, data=payload, headers=req_headers, method="POST")
+            with urllib.request.urlopen(req, timeout=90.0) as resp:
+                raw = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            status = exc.code
+            if raw:
+                return status, "application/json", raw
+            return err_json(status, "OTA_FAILED", f"Target returned HTTP {status}")
+        except Exception as exc:
+            return err_json(502, "OTA_FAILED", f"OTA transfer failed: {exc}")
+
+        with self.lock:
+            self.db.append_event("ota_updated", "user", f"OTA updated {target} firmware ({len(fw_bytes)} B)")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            return ok_json(parsed, status)
+        except Exception:
+            return ok_json({"ok": status == 200, "target": target, "bytes": len(fw_bytes), "rebooting": True}, status)
+
+    def _forward_ota_request(
+        self,
+        target: str,
+        body_bytes: bytes,
+        headers: Dict[str, str],
+    ) -> Tuple[int, str, bytes]:
+        if self.mode != "esp32":
+            return 409, "application/json", json.dumps({
+                "ok": False,
+                "error": {"code": "SIMULATION_MODE", "message": "Connect a physical ESP32 controller (--mode esp32) to flash OTA firmware."},
+            }).encode("utf-8")
+        hdr_l = {k.lower(): v for k, v in (headers or {}).items()}
+        fw_bytes, form_cam_ip = _parse_multipart_ota(body_bytes, hdr_l.get("content-type", ""))
+        return self._forward_firmware_bytes(target, fw_bytes, headers, override_cam_ip=form_cam_ip)
+
+    def _update_ota_job(self, **kwargs: Any) -> Dict[str, Any]:
+        with self.lock:
+            self.ota_job.update(kwargs)
+            return dict(self.ota_job)
+
+    def _run_build_script(self, target: str) -> Tuple[int, str]:
+        if self._ota_build_runner is not None:
+            return self._ota_build_runner(target)
+        cmd = [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(ROOT / "scripts" / "build_firmware.ps1"),
+        ]
+        if target == "main":
+            cmd.append("-BuildMainOnly")
+        elif target == "camera":
+            cmd.append("-BuildCamOnly")
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=300,
+                encoding="utf-8",
+                errors="replace",
+            )
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            return proc.returncode, combined
+        except subprocess.TimeoutExpired:
+            return 1, "Firmware build timed out after 300s."
+        except Exception as exc:
+            return 1, f"Could not invoke build script: {exc}"
+
+    def _run_build_and_update_worker(
+        self,
+        target: str,
+        cam_ip: str,
+        headers: Dict[str, str],
+    ) -> None:
+        try:
+            self._update_ota_job(stage="building", message=f"Compiling {target} firmware...")
+            rc, output = self._run_build_script(target)
+            tail = "\n".join(output.splitlines()[-18:])[-2000:] if output else ""
+            if rc != 0:
+                self._update_ota_job(
+                    running=False,
+                    stage="failed",
+                    ok=False,
+                    error="Build failed — check compiler log below.",
+                    message="Build failed",
+                    log_tail=tail,
+                    finished_ts=int(time.time()),
+                )
+                return
+
+            self._update_ota_job(log_tail=tail)
+            # Flash ESP32-CAM before Main ESP32 so Main stays online to proxy the camera upload.
+            order = ["camera", "main"] if target == "both" else [target]
+            results: Dict[str, Any] = {}
+            for step in order:
+                bin_path = self._ota_main_bin if step == "main" else self._ota_cam_bin
+                if not bin_path.is_file():
+                    self._update_ota_job(
+                        running=False,
+                        stage="failed",
+                        ok=False,
+                        error=f"Compiled binary missing: {bin_path.name}",
+                        message="Build output missing",
+                        finished_ts=int(time.time()),
+                    )
+                    return
+                label = "Main ESP32" if step == "main" else "ESP32-CAM"
+                self._update_ota_job(
+                    stage=f"uploading_{step}",
+                    message=f"Uploading {label} firmware ({bin_path.stat().st_size:,} B)...",
+                )
+                fw_bytes = bin_path.read_bytes()
+                st, _, raw = self._forward_firmware_bytes(step, fw_bytes, headers, override_cam_ip=cam_ip)
+                if st != 200:
+                    err_msg = f"{label} OTA failed (HTTP {st})"
+                    try:
+                        j = json.loads(raw.decode("utf-8"))
+                        err_msg = (j.get("error") or {}).get("message") or err_msg
+                    except Exception:
+                        pass
+                    self._update_ota_job(
+                        running=False,
+                        stage="failed",
+                        ok=False,
+                        error=err_msg,
+                        message=err_msg,
+                        results=results,
+                        finished_ts=int(time.time()),
+                    )
+                    return
+                results[step] = {"bytes": len(fw_bytes), "rebooting": True}
+
+            msg = (
+                "Both ESP32-CAM and Main ESP32 updated; devices rebooting."
+                if target == "both"
+                else f"{'Main ESP32' if target == 'main' else 'ESP32-CAM'} updated; device rebooting."
+            )
+            self._update_ota_job(
+                running=False,
+                stage="done",
+                ok=True,
+                error="",
+                message=msg,
+                results=results,
+                finished_ts=int(time.time()),
+            )
+        except Exception as exc:
+            self._update_ota_job(
+                running=False,
+                stage="failed",
+                ok=False,
+                error=str(exc),
+                message=f"Unexpected error: {exc}",
+                finished_ts=int(time.time()),
+            )
+
+    def _start_build_and_update(
+        self,
+        body_bytes: bytes,
+        headers: Dict[str, str],
+    ) -> Tuple[int, str, bytes]:
+        def json_resp(obj: Any, status: int = 200) -> Tuple[int, str, bytes]:
+            return status, "application/json", json.dumps(obj).encode("utf-8")
+
+        if self.mode != "esp32":
+            return json_resp({
+                "ok": False,
+                "error": {"code": "SIMULATION_MODE", "message": "Connect a physical ESP32 controller (--mode esp32) to build and flash OTA updates."},
+            }, 409)
+        try:
+            payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception:
+            payload = {}
+        target = str(payload.get("target", "both")).strip().lower()
+        if target not in ("main", "camera", "both"):
+            return json_resp({
+                "ok": False,
+                "error": {"code": "VALIDATION_ERROR", "message": "target must be 'main', 'camera', or 'both'."},
+            }, 400)
+        cam_ip = str(payload.get("cam_ip", "") or "").strip()
+
+        with self.lock:
+            if self.ota_job.get("running"):
+                return json_resp({
+                    "ok": False,
+                    "error": {"code": "OTA_BUSY", "message": "A build/update job is already running."},
+                }, 409)
+            job_id = int(self.ota_job.get("id", 0)) + 1
+            self.ota_job = {
+                "id": job_id,
+                "running": True,
+                "target": target,
+                "stage": "building",
+                "message": f"Starting {target} firmware build...",
+                "ok": None,
+                "error": "",
+                "log_tail": "",
+                "started_ts": int(time.time()),
+                "finished_ts": 0,
+                "results": {},
+            }
+            snapshot = dict(self.ota_job)
+
+        t = threading.Thread(
+            target=self._run_build_and_update_worker,
+            args=(target, cam_ip, dict(headers or {})),
+            daemon=True,
+        )
+        t.start()
+        return json_resp({"ok": True, "job": snapshot}, 202)
+
+    def handle_request(
+        self,
+        method: str,
+        raw_path: str,
+        body_bytes: bytes = b"",
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Tuple[int, str, bytes]:
         parsed = urlparse(raw_path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+
+        if method == "GET" and path == "/api/ota/job":
+            with self.lock:
+                self.http_requests += 1
+                return 200, "application/json", json.dumps({"ok": True, "job": dict(self.ota_job)}).encode("utf-8")
+
+        if method == "POST" and path == "/api/ota/build-and-update":
+            with self.lock:
+                self.http_requests += 1
+            return self._start_build_and_update(body_bytes, headers or {})
+
+        if method == "POST" and path in ("/api/ota/main", "/api/ota/camera"):
+            with self.lock:
+                self.http_requests += 1
+            return self._forward_ota_request(
+                "main" if path == "/api/ota/main" else "camera",
+                body_bytes,
+                headers or {},
+            )
 
         with self.lock:
             self.http_requests += 1
@@ -409,6 +802,12 @@ class LaptopHubApp:
                     "stream_url": "/api/camera/stream",
                     "annotated_url": "/api/camera/annotated.jpg",
                     "cv_available": True,
+                    "cv_mode": gemini_vision.get_cv_mode(),
+                    "gemini_configured": gemini_vision.is_configured(),
+                    "gemini_model": gemini_vision.get_model(),
+                    "ollama_enabled": ollama_vision.is_enabled(),
+                    "ollama_url": ollama_vision.get_base_url(),
+                    "ollama_model": ollama_vision.get_model(),
                     "db_stats": self.db.stats(),
                 })
 
@@ -782,11 +1181,33 @@ class LaptopHubApp:
 
             if method == "POST" and path.startswith("/api/recognition/") and path.endswith("/verify"):
                 rid = path[len("/api/recognition/"):-len("/verify")]
+                rec = self.db.get_recognition(rid)
+                if not rec:
+                    return err_json(404, "NOT_FOUND", "Recognition record not found")
                 d = body_json()
-                if self.db.verify_recognition(rid, d.get("category", "Unknown"), d.get("item_id")):
-                    self.db.append_event("recognition_verified", "user", f"Verified {rid} as {d.get('category', 'Unknown')}")
-                    return ok_json({"ok": True})
-                return err_json(404, "NOT_FOUND", "Recognition record not found")
+                category = d.get("category") or rec.get("predicted_category") or "Unknown"
+                target_item_id = (d.get("item_id") or rec.get("predicted_item_id") or "").strip()
+                save_reference = d.get("save_reference", True) is not False
+
+                if not self.db.verify_recognition(rid, category, target_item_id or None):
+                    return err_json(404, "NOT_FOUND", "Recognition record not found")
+
+                reference_saved = False
+                if save_reference and target_item_id and self.db.get_item(target_item_id):
+                    cap = self.db.get_capture(rec.get("capture_id", ""))
+                    if cap and Path(cap["path"]).is_file():
+                        stored = self.db.store_ref_image(target_item_id, Path(cap["path"]).read_bytes())
+                        reference_saved = stored is not None
+
+                detail = f"Verified {rid} as {category}"
+                if reference_saved:
+                    detail += f" — saved local OpenCV/pHash reference for {target_item_id}"
+                self.db.append_event("recognition_verified", "user", detail, item_id=target_item_id or None)
+                return ok_json({
+                    "ok": True,
+                    "item_id": target_item_id or None,
+                    "reference_saved": reference_saved,
+                })
 
             if method == "GET" and path == "/api/events":
                 return ok_json({"ok": True, "events": self.db.list_events(limit=200)})
@@ -970,12 +1391,23 @@ def make_handler(app: LaptopHubApp):
                 return
 
         def _dispatch(self, method: str) -> None:
-            if method == "GET" and self.path.split("?")[0] == "/api/camera/stream":
+            raw_path = self.path.split("?")[0]
+            if method == "GET" and raw_path == "/api/camera/stream":
                 self._stream_mjpeg()
                 return
             length = int(self.headers.get("Content-Length", "0") or 0)
+            limit = MAX_OTA_REQUEST_BYTES if raw_path in ("/api/ota/main", "/api/ota/camera") else 1024 * 1024
+            if length > limit:
+                resp = json.dumps({"ok": False, "error": {"code": "PAYLOAD_TOO_LARGE", "message": "Upload exceeds limit"}}).encode("utf-8")
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             body = self.rfile.read(length) if length > 0 else b""
-            status, ctype, resp = app.handle_request(method, self.path, body)
+            hdrs = {k: v for k, v in self.headers.items()}
+            status, ctype, resp = app.handle_request(method, self.path, body, hdrs)
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(resp)))
