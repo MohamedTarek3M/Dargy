@@ -36,8 +36,11 @@ private:
     size_t known_wifi_index_ = 0;
 
     bool hasStaCredentials() const;
-    void currentStaCredentials(const char*& out_ssid, const char*& out_pass) const;
+    void currentStaCredentials(const char*& out_ssid, const char*& out_pass,
+                               const char*& out_static_ip, const char*& out_gateway,
+                               const char*& out_subnet, bool& out_is_hotspot) const;
     void advanceKnownWifi();
+    void applyStaIpConfig(const char* static_ip, const char* gateway, const char* subnet);
 
     void startAp();
     void stopAp();

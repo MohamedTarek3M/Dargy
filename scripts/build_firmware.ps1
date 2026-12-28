@@ -101,9 +101,17 @@ function Generate-WifiSecretsHeader {
         $Ssid = "$($Vars["WIFI_SSID_$i"])"
         if (-not $Ssid) { continue }
         $Pass = if ($Vars.ContainsKey("WIFI_PASS_$i")) { "$($Vars["WIFI_PASS_$i"])" } else { "" }
+        $TypeRaw = if ($Vars.ContainsKey("WIFI_TYPE_$i")) { "$($Vars["WIFI_TYPE_$i"])".Trim().ToLower() } else { "router" }
+        $IsHotspot = ($TypeRaw -eq "hotspot")
+        $DefaultGw = if ($IsHotspot) { "172.16.147.1" } else { "192.168.1.1" }
+        $Gateway = if ($Vars.ContainsKey("WIFI_GATEWAY_$i") -and $Vars["WIFI_GATEWAY_$i"]) { "$($Vars["WIFI_GATEWAY_$i"])".Trim() } else { $DefaultGw }
+        $StaticIp = if ($Vars.ContainsKey("WIFI_IP_$i")) { "$($Vars["WIFI_IP_$i"])".Trim() } else { "" }
+        $Subnet = "255.255.255.0"
+
         $EscSsid = $Ssid.Replace('\', '\\').Replace('"', '\"')
         $EscPass = $Pass.Replace('\', '\\').Replace('"', '\"')
-        $Entries += "{`"$EscSsid`", `"$EscPass`"}"
+        $HsBool  = if ($IsHotspot) { "true" } else { "false" }
+        $Entries += "{`"$EscSsid`", `"$EscPass`", `"$StaticIp`", `"$Gateway`", `"$Subnet`", $HsBool}"
     }
 
     $Lines = @(

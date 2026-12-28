@@ -18,6 +18,10 @@ constexpr uint32_t MAX_BACKOFF_MS      = 60000;
 struct KnownWifi {
     const char* ssid;
     const char* pass;
+    const char* static_ip;
+    const char* gateway;
+    const char* subnet;
+    bool is_hotspot;
 };
 
 #ifdef DARGY_KNOWN_WIFIS
@@ -35,21 +39,55 @@ bool WiFiManager::hasStaCredentials() const {
     return !cfg_.config().network.sta_ssid.empty() || kKnownWifiCount > 0;
 }
 
-void WiFiManager::currentStaCredentials(const char*& out_ssid, const char*& out_pass) const {
+void WiFiManager::currentStaCredentials(const char*& out_ssid, const char*& out_pass,
+                                        const char*& out_static_ip, const char*& out_gateway,
+                                        const char*& out_subnet, bool& out_is_hotspot) const {
     const auto& net = cfg_.config().network;
     if (!net.sta_ssid.empty()) {
         out_ssid = net.sta_ssid.c_str();
         out_pass = net.sta_pass.c_str();
+        out_static_ip = net.use_static_ip ? net.static_ip.c_str() : "";
+        out_gateway = net.gateway.c_str();
+        out_subnet = net.subnet.empty() ? "255.255.255.0" : net.subnet.c_str();
+        out_is_hotspot = (net.gateway == "172.16.147.1");
         return;
     }
     if (kKnownWifiCount > 0) {
         size_t idx = known_wifi_index_ % kKnownWifiCount;
         out_ssid = kKnownWifis[idx].ssid;
         out_pass = kKnownWifis[idx].pass;
+        out_static_ip = net.use_static_ip ? kKnownWifis[idx].static_ip : "";
+        out_gateway = kKnownWifis[idx].gateway;
+        out_subnet = kKnownWifis[idx].subnet;
+        out_is_hotspot = kKnownWifis[idx].is_hotspot;
         return;
     }
     out_ssid = "";
     out_pass = "";
+    out_static_ip = "";
+    out_gateway = "";
+    out_subnet = "255.255.255.0";
+    out_is_hotspot = false;
+}
+
+void WiFiManager::applyStaIpConfig(const char* static_ip, const char* gateway, const char* subnet) {
+    using_static_ip_ = false;
+    if (static_ip && static_ip[0] != '\0' && gateway && gateway[0] != '\0') {
+        IPAddress lip, gw, sn;
+        if (lip.fromString(static_ip) &&
+            gw.fromString(gateway) &&
+            sn.fromString((subnet && subnet[0] != '\0') ? subnet : "255.255.255.0")) {
+            if (WiFi.config(lip, gw, sn, gw)) {
+                using_static_ip_ = true;
+                static_ip_tried_ = true;
+                Serial.printf("[WiFi] Applying static IP %s (gw %s)\n",
+                              lip.toString().c_str(), gw.toString().c_str());
+                return;
+            }
+        }
+    }
+    // Always reset to DHCP when switching to a router/network without a static IP
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
 }
 
 void WiFiManager::advanceKnownWifi() {
@@ -122,35 +160,23 @@ void WiFiManager::stopAp() {
 }
 
 void WiFiManager::startSta() {
-    const auto& net = cfg_.config().network;
     if (!hasStaCredentials()) return;
     const char* ssid = "";
     const char* pass = "";
-    currentStaCredentials(ssid, pass);
+    const char* static_ip = "";
+    const char* gateway = "";
+    const char* subnet = "";
+    bool is_hotspot = false;
+    currentStaCredentials(ssid, pass, static_ip, gateway, subnet, is_hotspot);
     if (!ssid || ssid[0] == '\0') return;
     sta_attempted_ = true;
     sta_connect_started_ms_ = millis();
     last_sta_retry_ms_ = sta_connect_started_ms_;
 
-    using_static_ip_ = false;
-    if (net.use_static_ip && !static_ip_tried_ && !net.static_ip.empty() && !net.gateway.empty()) {
-        IPAddress lip, gw, sn;
-        if (lip.fromString(net.static_ip.c_str()) &&
-            gw.fromString(net.gateway.c_str()) &&
-            sn.fromString(net.subnet.empty() ? "255.255.255.0" : net.subnet.c_str())) {
-            if (WiFi.config(lip, gw, sn, gw)) {
-                using_static_ip_ = true;
-                static_ip_tried_ = true;
-                Serial.printf("[WiFi] Applying static IP %s (gw %s)\n",
-                              lip.toString().c_str(), gw.toString().c_str());
-            }
-        }
-    } else {
-        WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-    }
-
+    applyStaIpConfig(static_ip, gateway, subnet);
+    Serial.printf("[WiFi] Connecting STA to '%s' (%s, gw=%s)...\n",
+                  ssid, is_hotspot ? "hotspot" : "router", gateway);
     WiFi.begin(ssid, pass);
-    Serial.printf("[WiFi] Connecting STA to '%s'...\n", ssid);
 }
 
 void WiFiManager::startMdns() {
@@ -213,9 +239,15 @@ void WiFiManager::loop() {
         advanceKnownWifi();
         const char* ssid = "";
         const char* pass = "";
-        currentStaCredentials(ssid, pass);
+        const char* static_ip = "";
+        const char* gateway = "";
+        const char* subnet = "";
+        bool is_hotspot = false;
+        currentStaCredentials(ssid, pass, static_ip, gateway, subnet, is_hotspot);
         if (ssid && ssid[0] != '\0') {
-            Serial.printf("[WiFi] Retrying STA '%s'...\n", ssid);
+            applyStaIpConfig(static_ip, gateway, subnet);
+            Serial.printf("[WiFi] Retrying STA '%s' (%s, gw=%s)...\n",
+                          ssid, is_hotspot ? "hotspot" : "router", gateway);
             WiFi.begin(ssid, pass);
         }
     }
