@@ -40,8 +40,8 @@ constexpr int8_t TFT_BLK  = 27;  // PWM backlight control
 constexpr int8_t HX711_DOUT = 34; // Input-only GPIO (safe, no boot pull conflict)
 constexpr int8_t HX711_SCK  = 32; // Bidirectional GPIO output
 
-// MC-31 Magnetic Reed Switch (Normally Open: open=HIGH with pullup, closed=LOW)
-constexpr int8_t REED_DOOR  = 33; // Internal INPUT_PULLUP + external 10k pullup
+// MC-38 Magnetic Reed Switch (NC: magnet near/closed=LOW, magnet away/open=HIGH with pullup)
+constexpr int8_t REED_DOOR  = 16; // Internal INPUT_PULLUP + optional external 10k pullup
 
 // 2x IRLZ44Z N-Channel MOSFETs driving 2x6 White 5mm Straw Hat LEDs (100R each on 5V)
 // Hardware: 220R gate resistor + 10k gate-to-GND pulldown on each channel
@@ -52,7 +52,7 @@ constexpr int8_t LED_MOSFET_2 = 4;
 constexpr int8_t RESERVED_I2C_SDA = 21;
 constexpr int8_t RESERVED_I2C_SCL = 22;
 constexpr int8_t RESERVED_VBAT_ADC = 35; // ADC1_CH7 (unused until divider wired)
-constexpr int8_t RESERVED_BUS_RX  = 16;  // UART2 / future TWAI(CAN)
+constexpr int8_t RESERVED_BUS_RX  = 33;  // Reassigned from REED_DOOR (UART2 / future TWAI(CAN))
 constexpr int8_t RESERVED_BUS_TX  = 17;  // UART2 / future TWAI(CAN)
 }  // namespace pins
 
