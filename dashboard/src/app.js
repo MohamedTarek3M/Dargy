@@ -23,8 +23,189 @@
     evtFilter: '',
     evtSearch: '',
     hoverIdx: -1,
-    camMode: 'snapshot'
+    camMode: 'snapshot',
+    booted: false,
+    prev: {},
+    chartProg: 1,
+    chartRaf: 0,
+    lastChartKey: '',
+    chartPulse: 0,
+    modalTimer: 0
   };
+
+  const VIEW_ORDER = ['overview', 'drawer', 'inventory', 'camera', 'sensors', 'events', 'settings'];
+  const REDUCED_MQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const reducedMotion = () => !!(REDUCED_MQ && REDUCED_MQ.matches);
+  const _tweens = new Map();
+  let _chartRO = null;
+
+  // Performance-First: reflow-free animation replay using rAF
+  function restartClass(el, cls) {
+    if (!el || reducedMotion()) return;
+    el.classList.remove(cls);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add(cls)));
+  }
+
+  function flashCell(el, kind = 'flash') {
+    if (!el || reducedMotion()) return;
+    const cell = el.closest ? el.closest('.readout-cell') : null;
+    if (!cell) return;
+    cell.classList.remove('flash', 'flash-ok', 'flash-warn');
+    requestAnimationFrame(() => requestAnimationFrame(() => cell.classList.add(kind)));
+  }
+
+  const OD_DIGITS = '<span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span>';
+
+  function rollNum(id, target, fmt, flashMinDelta = 0) {
+    const el = $(id);
+    if (!el || typeof target !== 'number' || !Number.isFinite(target)) return false;
+    const prev = S.prev[id];
+    S.prev[id] = target;
+    const nextText = fmt(target);
+    const changed = prev !== undefined && fmt(prev) !== nextText;
+    const shouldFlash = changed && Math.abs(target - prev) >= flashMinDelta;
+
+    if (reducedMotion() || document.hidden) {
+      el.dataset.odSig = '';
+      el.textContent = nextText;
+      return shouldFlash;
+    }
+
+    const sig = nextText.replace(/\d/g, 'D');
+    if (el.dataset.odSig !== sig) {
+      el.dataset.odSig = sig;
+      const prevStr = prev !== undefined ? fmt(prev) : '';
+      const parts = [];
+      let dIdx = 0;
+      const prevDigits = prevStr.replace(/\D/g, '');
+      const nextDigits = nextText.replace(/\D/g, '');
+      for (let i = 0; i < nextText.length; i++) {
+        const ch = nextText[i];
+        if (ch >= '0' && ch <= '9') {
+          const startD = (prev !== undefined && prevDigits.length >= nextDigits.length)
+            ? (prevDigits[prevDigits.length - nextDigits.length + dIdx] || ch)
+            : (prev !== undefined ? '0' : ch);
+          parts.push(`<span class="od-col"><span class="od-reel" style="--d:${startD}" data-target="${ch}">${OD_DIGITS}</span></span>`);
+          dIdx++;
+        } else {
+          parts.push(`<span class="od-sep">${esc(ch)}</span>`);
+        }
+      }
+      el.innerHTML = `<span class="od-wrap" aria-label="${esc(nextText)}">${parts.join('')}</span>`;
+      if (prev !== undefined) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          el.querySelectorAll('.od-reel').forEach((r) => r.style.setProperty('--d', r.dataset.target));
+        }));
+      }
+      return shouldFlash;
+    }
+
+    const wrap = el.firstElementChild;
+    if (wrap) wrap.setAttribute('aria-label', nextText);
+    const reels = el.querySelectorAll('.od-reel');
+    let dIdx = 0;
+    for (let i = 0; i < nextText.length; i++) {
+      const ch = nextText[i];
+      if (ch >= '0' && ch <= '9' && reels[dIdx]) {
+        if (reels[dIdx].style.getPropertyValue('--d') !== ch) {
+          reels[dIdx].style.setProperty('--d', ch);
+        }
+        dIdx++;
+      }
+    }
+    return shouldFlash;
+  }
+
+  function tweenNum(id, target, fmt, dur = 280, flashMinDelta = 0) {
+    const el = $(id);
+    if (!el || typeof target !== 'number' || !Number.isFinite(target)) return false;
+    const prev = S.prev[id];
+    S.prev[id] = target;
+    if (_tweens.has(id)) {
+      cancelAnimationFrame(_tweens.get(id));
+      _tweens.delete(id);
+    }
+    const nextText = fmt(target);
+    const changed = prev !== undefined && fmt(prev) !== nextText;
+    const shouldFlash = changed && Math.abs(target - prev) >= flashMinDelta;
+    if (!changed || reducedMotion() || document.hidden) {
+      el.textContent = nextText;
+      return shouldFlash;
+    }
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = fmt(prev + (target - prev) * eased);
+      if (t < 1) {
+        _tweens.set(id, requestAnimationFrame(step));
+      } else {
+        el.textContent = nextText;
+        _tweens.delete(id);
+      }
+    };
+    _tweens.set(id, requestAnimationFrame(step));
+    return shouldFlash;
+  }
+
+  function setNavIndicator(instant = false) {
+    const nav = $('nav-links');
+    const ind = $('nav-indicator');
+    const active = nav ? nav.querySelector('.nav-btn.active') : null;
+    if (!nav || !ind || !active) return;
+    const y = active.offsetTop;
+    const h = active.offsetHeight;
+    if (!h) {
+      active.classList.add('no-indicator');
+      return;
+    }
+    nav.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('no-indicator'));
+    if (instant) {
+      const prevTrans = ind.style.transition;
+      ind.style.transition = 'none';
+      ind.style.height = h + 'px';
+      ind.style.transform = `translate3d(0, ${y}px, 0)`;
+      ind.classList.add('ready');
+      requestAnimationFrame(() => { ind.style.transition = prevTrans; });
+    } else {
+      ind.style.height = h + 'px';
+      ind.style.transform = `translate3d(0, ${y}px, 0)`;
+      ind.classList.add('ready');
+    }
+  }
+
+  function setLedGlow(boxEl, on, brightness) {
+    if (!boxEl) return;
+    const lvl = on ? Math.max(0.18, Math.min(1, (brightness || 80) / 100)) : 0;
+    boxEl.style.setProperty('--led-level', lvl.toFixed(2));
+  }
+
+  function triggerShutter(boxEl) {
+    restartClass(boxEl, 'shutter');
+  }
+
+  function setSidebarOpen(open) {
+    const sb = $('sidebar');
+    const sc = $('sidebar-scrim');
+    if (sb) sb.classList.toggle('open', open);
+    if (sc) sc.classList.toggle('open', open);
+  }
+
+  function eventKey(e) {
+    return e ? `${e.ts}|${e.type}|${e.detail}` : '';
+  }
+
+  function setBarProgress(barEl, pct) {
+    if (!barEl) return;
+    barEl.style.setProperty('--p', Math.max(0, Math.min(1, pct / 100)).toFixed(3));
+  }
+
+  function syncRangeFill(el) {
+    if (!el) return;
+    const min = parseFloat(el.min || 0), max = parseFloat(el.max || 100);
+    const pct = max > min ? ((parseFloat(el.value || 0) - min) / (max - min)) * 100 : 0;
+    el.style.setProperty('--fill', Math.max(0, Math.min(100, pct)).toFixed(1) + '%');
+  }
 
   const TITLES = {
     overview: ['Overview', 'Drawer state, measured load, and recent inventory activity'],
@@ -59,6 +240,13 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  function fmtG(v, digits = 1) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return (0).toFixed(digits);
+    const s = n.toFixed(digits);
+    return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
+  }
+
   function fmtTime(ts) {
     if (!ts) return 'None yet';
     if (ts < 1e9) return 'Uptime ' + ts + 's';
@@ -74,21 +262,44 @@
     return ts > 1e9 ? new Date(ts * 1000).toLocaleString() : ('Uptime ' + ts + 's');
   }
 
-  function toast(msg, kind = 'info') {
+  function toast(msg, kind = 'info', ms = 3400) {
     const stack = $('toast-stack');
     const div = document.createElement('div');
     div.className = 'toast ' + kind;
+    div.style.setProperty('--toast-ms', ms + 'ms');
     div.textContent = msg;
     stack.appendChild(div);
-    setTimeout(() => div.remove(), 3400);
+    let rem = ms, start = performance.now(), timer = 0, closed = false;
+    const dismiss = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      if (reducedMotion()) { div.remove(); return; }
+      div.classList.add('leaving');
+      setTimeout(() => div.remove(), 190);
+    };
+    const arm = (d) => { start = performance.now(); timer = setTimeout(dismiss, d); };
+    div.onmouseenter = () => { clearTimeout(timer); rem = Math.max(250, rem - (performance.now() - start)); };
+    div.onmouseleave = () => { if (!closed) arm(rem); };
+    div.onclick = dismiss;
+    arm(ms);
   }
 
   async function withBtnBusy(btn, busyText, fn) {
     if (!btn) return fn();
     const prev = btn.textContent;
     btn.disabled = true;
+    btn.classList.add('is-busy');
     btn.textContent = busyText;
-    try { return await fn(); } finally {
+    try {
+      const res = await fn();
+      restartClass(btn, 'btn-flash-ok');
+      return res;
+    } catch (err) {
+      restartClass(btn, 'btn-flash-err');
+      throw err;
+    } finally {
+      btn.classList.remove('is-busy');
       btn.disabled = false;
       btn.textContent = prev;
     }
@@ -112,20 +323,34 @@
   }
 
   function openModal(title, html, onBind) {
+    clearTimeout(S.modalTimer);
+    const bd = $('modal-backdrop');
     $('modal-title').textContent = title;
     $('modal-body').innerHTML = html;
-    $('modal-backdrop').classList.remove('hidden');
+    bd.classList.remove('hidden', 'closing');
+    bd.classList.add('entering');
+    requestAnimationFrame(() => requestAnimationFrame(() => bd.classList.remove('entering')));
     if (onBind) onBind();
     const first = $('modal-body').querySelector('input, select, textarea, button');
-    if (first) setTimeout(() => first.focus(), 10);
+    if (first) setTimeout(() => first.focus(), 20);
   }
-  function closeModal() { $('modal-backdrop').classList.add('hidden'); }
+  function closeModal() {
+    const bd = $('modal-backdrop');
+    if (bd.classList.contains('hidden')) return;
+    if (reducedMotion()) { bd.classList.add('hidden'); return; }
+    bd.classList.add('closing');
+    clearTimeout(S.modalTimer);
+    S.modalTimer = setTimeout(() => {
+      bd.classList.add('hidden');
+      bd.classList.remove('closing', 'entering');
+    }, 185);
+  }
   $('modal-close').onclick = closeModal;
   $('modal-backdrop').onclick = (e) => { if (e.target.id === 'modal-backdrop') closeModal(); };
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeModal();
-      $('sidebar').classList.remove('open');
+      setSidebarOpen(false);
     }
   });
 
@@ -168,20 +393,28 @@
     return `<span class="badge badge-${kind}">${esc(txt)}</span>`;
   }
 
-  function setConn(ok, modeText) {
+  function setConn(ok, modeText, pulse = false) {
+    const wasOk = S.connected;
     S.connected = ok;
-    $('conn-dot').className = 'dot ' + (ok ? 'ok' : 'err');
+    const dot = $('conn-dot');
+    dot.classList.toggle('ok', ok);
+    dot.classList.toggle('err', !ok);
+    if (pulse || (ok && !wasOk)) restartClass(dot, 'ping');
     $('conn-label').textContent = modeText;
     $('offline-banner').classList.toggle('hidden', ok);
     if (ok) $('sync-label').textContent = 'Synced ' + new Date().toLocaleTimeString();
   }
 
-  function renderTimeline(evts) {
+  function renderTimeline(evts, prevTopKey = null) {
     if (!evts.length) return '<div class="empty-box">No activity events recorded yet.</div>';
-    return evts.map((e) => {
+    let foundPrev = !prevTopKey;
+    return evts.map((e, i) => {
+      const k = eventKey(e);
+      if (k === prevTopKey) foundPrev = true;
+      const isNew = !foundPrev;
       const m = EVT_META[e.type] || [e.type, 'info'];
       return `
-        <div class="timeline-item ${m[1]}">
+        <div class="timeline-item ${m[1]}${isNew ? ' is-new' : ''}" style="--i:${Math.min(i, 10)}">
           <div class="row-gap" style="justify-content:space-between">
             <div class="row-gap">${badge(m[0], m[1])} <span class="xs muted">${esc(e.source)}</span></div>
             <span class="xs muted" title="${esc(fmtFullTs(e.ts))}">${esc(fmtTime(e.ts))}</span>
@@ -200,7 +433,15 @@
     const img = $(imgId);
     if (!img || !url) return;
     if (img.dataset.key !== String(key)) {
+      const hadPrev = !!img.dataset.key;
       img.dataset.key = String(key);
+      if (hadPrev && !reducedMotion()) {
+        img.classList.add('swapping');
+        const box = img.closest('.cam-box');
+        if (box) triggerShutter(box);
+        img.onload = () => img.classList.remove('swapping');
+        img.onerror = () => img.classList.remove('swapping');
+      }
       img.src = url + (url.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(key);
     }
   }
@@ -212,7 +453,8 @@
         <div class="readout-cell">
           <div class="readout-label">Measured weight</div>
           <div class="readout-val" id="k-wt">--</div>
-          <div class="readout-sub" id="k-stab">Waiting for load cell</div>
+          <div class="readout-sub"><span class="stab-dot" id="k-stab-dot" aria-hidden="true"></span><span id="k-stab">Waiting for load cell</span></div>
+          <div class="load-meter" id="k-load-meter" aria-hidden="true"><div id="k-load-bar"></div></div>
         </div>
         <div class="readout-cell">
           <div class="readout-label">Estimated total</div>
@@ -233,6 +475,7 @@
 
       <div class="grid-overview">
         <div class="panel">
+          <div class="latch-bar" id="ov-latch" aria-hidden="true"></div>
           <div class="panel-head">
             <div>
               <h2 id="ov-dname">Main Storage Drawer</h2>
@@ -244,9 +487,11 @@
             </div>
           </div>
           <div class="drawer-split">
-            <div class="cam-box">
+            <div class="cam-box" id="ov-cam-box">
               <img id="ov-img" class="img-frame hidden" alt="Latest drawer snapshot">
               <div id="ov-img-empty" class="empty-box" style="border:none">No camera snapshot taken yet.<br><br><span class="xs muted">Take a snapshot to inspect drawer contents.</span></div>
+              <div class="cam-reticle" aria-hidden="true"></div>
+              <div class="cam-scan" aria-hidden="true"></div>
               <span class="cam-tag hidden" id="ov-img-tag"></span>
             </div>
             <div>
@@ -281,16 +526,34 @@
     const d = S.dash;
     if (!d) return;
 
-    $('k-wt').textContent = d.summary.measured_weight_g.toFixed(1) + ' g';
-    $('k-stab').textContent = 'Net ' + d.summary.net_weight_g.toFixed(1) + ' g (' + (d.drawer.stable ? 'stable' : 'settling') + ')';
+    const wtChanged = rollNum('k-wt', d.summary.measured_weight_g, (v) => fmtG(v, 1) + ' g', 0.2);
+    if (wtChanged) flashCell($('k-wt'), 'flash');
+    $('k-stab').textContent = 'Net ' + fmtG(d.summary.net_weight_g, 1) + ' g (' + (d.drawer.stable ? 'stable' : 'settling') + ')';
+    const prevStab = S.prev.ovStab;
+    S.prev.ovStab = d.drawer.stable;
+    const sdot = $('k-stab-dot');
+    if (sdot) {
+      sdot.classList.toggle('settling', !d.drawer.stable);
+      if (prevStab === false && d.drawer.stable) restartClass(sdot, 'locked');
+    }
+    const loadPct = Math.max(0, Math.min(100, (d.summary.measured_weight_g / 1000) * 100));
+    setBarProgress($('k-load-bar'), loadPct);
+    if ($('k-load-meter')) $('k-load-meter').classList.toggle('warn', loadPct > 85);
+    if ($('ov-latch')) $('ov-latch').classList.toggle('is-open', !!d.drawer.open);
 
-    $('k-qty').textContent = d.summary.total_estimated_quantity + ' units';
+    const qtyChanged = rollNum('k-qty', d.summary.total_estimated_quantity, (v) => Math.round(v) + ' units', 1);
+    if (qtyChanged) flashCell($('k-qty'), 'flash-ok');
     const nv = d.summary.needs_verification_count;
     $('k-types').innerHTML = d.summary.registered_item_types + ' item types' +
       (nv > 0 ? ', <button class="link-btn" id="jump-verify" type="button">' + nv + (nv === 1 ? ' needs review' : ' need review') + '</button>' : '');
     if ($('jump-verify')) $('jump-verify').onclick = () => switchView('inventory');
 
+    const prevDoor = S.prev.ovDoor;
+    S.prev.ovDoor = d.drawer.open;
     $('k-door').textContent = d.drawer.open ? 'Open' : 'Closed';
+    if (prevDoor !== undefined && prevDoor !== d.drawer.open) {
+      flashCell($('k-door'), d.drawer.open ? 'flash-warn' : 'flash-ok');
+    }
     $('k-health').textContent = d.source === 'simulated' ? 'Simulated sensor' : ('Sensor ' + d.drawer.sensor_health);
 
     $('k-ip').textContent = d.system.ip;
@@ -298,9 +561,19 @@
 
     $('ov-dname').textContent = d.drawer.name;
     $('ov-dbadge').innerHTML = d.drawer.open ? badge('Open', 'warn') : badge('Closed', 'ok');
+    if (prevDoor !== undefined && prevDoor !== d.drawer.open) {
+      restartClass($('ov-dbadge').firstElementChild, 'state-snap');
+    }
+    const prevLedKey = S.prev.ovLedKey;
+    const ledKey = d.drawer.led_on ? d.drawer.led_brightness : 0;
+    S.prev.ovLedKey = ledKey;
     $('ov-ledbadge').innerHTML = d.drawer.led_on
       ? badge('LED ' + d.drawer.led_brightness + '%', 'info')
       : '<span class="badge">LED off</span>';
+    if (prevLedKey !== undefined && prevLedKey !== ledKey) {
+      restartClass($('ov-ledbadge').firstElementChild, 'state-snap');
+    }
+    setLedGlow($('ov-cam-box'), d.drawer.led_on, d.drawer.led_brightness);
 
     if (d.camera.latest_image_url) {
       $('ov-img').classList.remove('hidden');
@@ -332,13 +605,21 @@
           <span>${low ? 'Below threshold (min ' + active.min_threshold + ')' : 'Stock healthy (min ' + active.min_threshold + ')'}</span>
           <span>Confidence ${Math.round(active.confidence * 100)}%</span>
         </div>
-        <div class="progress ${low ? 'warn' : 'ok'}"><div style="width:${pct}%"></div></div>`;
+        <div class="progress ${low ? 'warn' : 'ok'}"><div style="--p:${(pct / 100).toFixed(3)}"></div></div>`;
     } else {
       $('ov-active-item').innerHTML = `<div class="small muted">No item assigned to this drawer yet. Assign one from <strong>Inventory</strong> to enable automatic quantity estimation.</div>`;
     }
 
     $('ov-led').textContent = d.drawer.led_on ? 'LEDs off' : 'LEDs on';
-    $('ov-events').innerHTML = renderTimeline(d.recent_events || []);
+    const evts = d.recent_events || [];
+    const newTop = evts.length ? eventKey(evts[0]) : '';
+    const prevTop = S.prev.ovEventTop;
+    const evEl = $('ov-events');
+    const isEmpty = !evEl.children.length;
+    if (prevTop !== newTop || isEmpty) {
+      evEl.innerHTML = renderTimeline(evts, isEmpty ? null : prevTop);
+      S.prev.ovEventTop = newTop;
+    }
 
     const listEl = $('ov-item-list');
     if (listEl) {
@@ -350,28 +631,32 @@
           const low = it.min_threshold > 0 && it.quantity <= it.min_threshold;
           const dotCls = it.needs_verification ? 'warn' : (low ? 'err' : '');
           return `
-            <div class="quick-row">
+            <button class="quick-row" type="button" data-jump-item="${esc(it.name)}">
               <div class="quick-row-name">
                 <span class="status-dot ${dotCls}"></span>
                 <strong>${esc(it.name)}</strong>
                 ${it.needs_verification ? badge('Review', 'warn') : (low ? badge('Low', 'err') : '')}
               </div>
               <div class="quick-row-meta">
-                <span class="muted xs">${it.measured_weight_g.toFixed(1)} g</span>
+                <span class="muted xs">${fmtG(it.measured_weight_g, 1)} g</span>
                 <strong>${it.quantity} pcs</strong>
               </div>
-            </div>`;
+            </button>`;
         }).join('');
+        listEl.querySelectorAll('[data-jump-item]').forEach((row) => {
+          row.onclick = () => { S.invSearch = row.dataset.jumpItem; switchView('inventory'); };
+        });
       }
     }
   }
 
   function bindOverview() {
-    $('ov-cap').onclick = () => withBtnBusy($('ov-cap'), 'Capturing...', () =>
-      api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } })
+    $('ov-cap').onclick = () => withBtnBusy($('ov-cap'), 'Capturing...', () => {
+      triggerShutter($('ov-cam-box'));
+      return api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } })
         .then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); })
-        .catch((e) => toast(e.message, 'err'))
-    );
+        .catch((e) => toast(e.message, 'err'));
+    });
     $('ov-tare').onclick = () => confirmTare();
     $('ov-led').onclick = () => withBtnBusy($('ov-led'), 'Updating...', () =>
       api('/api/drawers/drawer-1/lighting', { method: 'POST', json: { on: !(S.dash && S.dash.drawer.led_on) } })
@@ -395,15 +680,15 @@
             ${dr.open ? badge('Open', 'warn') : badge('Closed', 'ok')}
           </div>
           <div class="grid" style="margin-bottom:.95rem">
-            <div class="stat-mini"><div class="xs muted">Measured weight</div><div class="stat-mini-val">${dr.measured_weight_g.toFixed(2)} g</div></div>
-            <div class="stat-mini"><div class="xs muted">Empty tare</div><div class="stat-mini-val">${dr.empty_container_g.toFixed(2)} g</div></div>
-            <div class="stat-mini"><div class="xs muted">Net contents</div><div class="stat-mini-val">${dr.net_weight_g.toFixed(2)} g</div></div>
+            <div class="stat-mini"><div class="xs muted">Measured weight</div><div class="stat-mini-val">${fmtG(dr.measured_weight_g, 2)} g</div></div>
+            <div class="stat-mini"><div class="xs muted">Empty tare</div><div class="stat-mini-val">${fmtG(dr.empty_container_g, 2)} g</div></div>
+            <div class="stat-mini"><div class="xs muted">Net contents</div><div class="stat-mini-val">${fmtG(dr.net_weight_g, 2)} g</div></div>
             <div class="stat-mini"><div class="xs muted">Estimated count</div><div class="stat-mini-val">${dr.estimated_item_count} pcs</div></div>
           </div>
           <div class="inset-box">
             <div class="row-gap" style="justify-content:space-between;margin-bottom:.45rem">
               <span class="small"><strong>Drawer illumination</strong></span>
-              <span class="small muted">${dr.led_on ? ('On at ' + dr.led_brightness + '%') : 'Off'}</span>
+              <span class="small muted" id="dr-bright-label">${dr.led_on ? ('On at ' + dr.led_brightness + '%') : 'Off'}</span>
             </div>
             <div class="row-gap">
               <input type="range" id="dr-bright" min="0" max="100" value="${dr.led_on ? dr.led_brightness : 85}" style="flex:1" aria-label="LED brightness percentage">
@@ -421,8 +706,10 @@
         </div>
         <div class="panel">
           <div class="panel-head"><h2>Latest drawer snapshot</h2><span class="xs muted">${esc(dr.last_capture_id || 'No capture')}</span></div>
-          <div class="cam-box">
+          <div class="cam-box" id="dr-cam-box" style="--led-level:${dr.led_on ? Math.max(0.18, dr.led_brightness / 100).toFixed(2) : 0}">
             ${imgUrl ? `<img class="img-frame" src="${imgUrl}" alt="Drawer snapshot">` : `<div class="empty-box" style="border:none">No snapshot stored for this drawer yet.</div>`}
+            <div class="cam-reticle" aria-hidden="true"></div>
+            <div class="cam-scan" aria-hidden="true"></div>
           </div>
         </div>
       </div>`;
@@ -442,10 +729,10 @@
     });
     const activeId = S.dash && S.dash.drawer ? S.dash.drawer.active_item_id : '';
 
-    const trs = rows.map((it) => {
+    const trs = rows.map((it, idx) => {
       const low = it.min_threshold > 0 && it.quantity <= it.min_threshold;
       return `
-      <tr>
+      <tr style="--i:${Math.min(idx, 10)}">
         <td>
           <div class="row-gap">
             <strong>${esc(it.name)}</strong>
@@ -457,8 +744,8 @@
         </td>
         <td>${badge(it.category, 'info')}</td>
         <td><strong>${it.quantity}</strong> <span class="muted xs">${esc(it.source)}</span></td>
-        <td>${it.unit_weight_g.toFixed(2)} g</td>
-        <td>${it.measured_weight_g.toFixed(1)} g</td>
+        <td>${fmtG(it.unit_weight_g, 2)} g</td>
+        <td>${fmtG(it.measured_weight_g, 1)} g</td>
         <td>${Math.round(it.confidence * 100)}%</td>
         <td class="xs muted" title="${esc(fmtFullTs(it.updated_at))}">${esc(fmtTime(it.updated_at))}</td>
         <td>
@@ -486,15 +773,12 @@
         </div>
         ${(S.dash && S.dash.hub_mode) ? `<div class="row-gap" style="justify-content:flex-end;margin:-.35rem 0 .65rem"><a class="btn-ghost btn-sm" href="/api/inventory/export.csv" download="dargy-inventory.csv">Export CSV</a></div>` : ''}
         ${rows.length ? `
-        <div class="table-wrap"><table>
+        <div class="table-wrap rows-fresh"><table>
           <thead><tr>
-            <th data-sort="name">Item</th>
-            <th data-sort="category">Category</th>
-            <th data-sort="quantity">Quantity</th>
-            <th data-sort="unit_weight_g">Unit weight</th>
-            <th data-sort="measured_weight_g">Total weight</th>
-            <th data-sort="confidence">Confidence</th>
-            <th data-sort="updated_at">Updated</th>
+            ${[['name','Item'],['category','Category'],['quantity','Quantity'],['unit_weight_g','Unit weight'],['measured_weight_g','Total weight'],['confidence','Confidence'],['updated_at','Updated']].map(([k, lbl]) => {
+              const cls = S.invSort === k ? ('sort-active' + (S.invDir < 0 ? ' sort-desc' : '')) : '';
+              return `<th data-sort="${k}" class="${cls}">${lbl}<span class="sort-chev" aria-hidden="true">▲</span></th>`;
+            }).join('')}
             <th>Actions</th>
           </tr></thead>
           <tbody>${trs}</tbody>
@@ -518,16 +802,30 @@
       frameHtml = `<img class="img-frame" src="/api/camera/latest.jpg?t=${c.latest_capture_ts}" alt="Latest camera capture">`;
     }
 
-    const recs = S.recs.map((r) => `
-      <tr>
-        <td class="xs">${esc(r.capture_id)}${r.object_count_est != null ? `<div class="muted">${r.object_count_est} obj</div>` : ''}</td>
-        <td>${badge(r.status, (r.status === 'verified' || r.status === 'matched') ? 'ok' : 'warn')}</td>
-        <td>${esc(r.predicted_category)}${r.note ? `<div class="xs muted">${esc(r.note)}</div>` : ''}</td>
-        <td>${Math.round(r.confidence * 100)}%</td>
-        <td class="xs">${esc(r.engine)}</td>
-        <td class="xs muted">${esc(fmtTime(r.ts))}</td>
-        <td>${r.verified_by_user ? badge('Confirmed', 'ok') : `<button class="btn-warn btn-sm" data-rec-verify="${esc(r.id)}" type="button">Confirm</button>`}</td>
-      </tr>`).join('');
+    const recStatusLabel = (s) => s === 'needs_verification' ? 'Needs review' : (s ? s.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()) : 'Unknown');
+    const recs = S.recs.map((r, i) => {
+      const ok = r.status === 'verified' || r.status === 'matched';
+      return `
+      <div class="rec-card${ok ? ' ok' : ''}" style="--i:${Math.min(i, 10)}">
+        <div class="rec-card-head">
+          <div class="rec-card-title">
+            <strong class="xs">${esc(r.capture_id)}</strong>
+            ${badge(recStatusLabel(r.status), ok ? 'ok' : 'warn')}
+            <span class="xs muted">${Math.round(r.confidence * 100)}%</span>
+          </div>
+          <span class="xs muted" title="${esc(fmtFullTs(r.ts))}">${esc(fmtTime(r.ts))}</span>
+        </div>
+        <div class="rec-card-cat">${esc(r.predicted_category || 'Unknown')}</div>
+        ${r.note ? `<div class="rec-card-note">${esc(r.note)}</div>` : ''}
+        <div class="rec-card-meta">
+          <div class="rec-card-stats xs muted">
+            <span>${esc(r.engine)}</span>
+            ${r.object_count_est != null ? `<span>${r.object_count_est} obj</span>` : ''}
+          </div>
+          ${r.verified_by_user ? badge('Confirmed', 'ok') : `<button class="btn-warn btn-sm" data-rec-verify="${esc(r.id)}" type="button">Confirm</button>`}
+        </div>
+      </div>`;
+    }).join('');
 
     return `
       <div class="grid-2">
@@ -545,7 +843,7 @@
             ${hasStream ? `<button class="${mode === 'stream' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-live" type="button">Live stream</button>` : ''}
             <button class="${mode === 'annotated' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-ann" type="button">CV overlay</button>
           </div>` : ''}
-          <div class="cam-box">${frameHtml}</div>
+          <div class="cam-box" id="cam-view-box" style="--led-level:${S.dash && S.dash.drawer && S.dash.drawer.led_on ? Math.max(0.18, S.dash.drawer.led_brightness / 100).toFixed(2) : 0}">${frameHtml}<div class="cam-reticle" aria-hidden="true"></div><div class="cam-scan" aria-hidden="true"></div></div>
           <p class="xs muted" style="margin:.65rem 0">Signal: ${c.rssi} dBm, free PSRAM ${(c.free_psram / 1024).toFixed(0)} KB. Vision: <strong>${isHub ? 'Laptop OpenCV + pHash/HSV active' : (c.external_cv_enabled ? (c.external_cv_available ? 'Online' : 'Configured but unreachable') : 'Manual review')}</strong>.</p>
           ${c.last_error ? `<div class="banner banner-err">${esc(c.last_error)}</div>` : ''}
           <div class="row-gap">
@@ -555,7 +853,7 @@
         </div>
         <div class="panel">
           <div class="panel-head"><h2>Recognition log</h2><span class="xs muted">${S.recs.length} records</span></div>
-          ${recs.length ? `<div class="table-wrap"><table><thead><tr><th>Capture</th><th>Status</th><th>Category</th><th>Confidence</th><th>Source</th><th>Time</th><th>Review</th></tr></thead><tbody>${recs}</tbody></table></div>` : `<div class="empty-box">No recognition records yet. Take a snapshot to begin classification review.</div>`}
+          ${recs.length ? `<div class="rec-list">${recs}</div>` : `<div class="empty-box">No recognition records yet. Take a snapshot to begin classification review.</div>`}
         </div>
       </div>`;
   }
@@ -567,7 +865,7 @@
     const isSim = S.dash && S.dash.simulation_mode;
     return `
       <div class="readout-strip">
-        <div class="readout-cell"><div class="readout-label">Calibrated weight</div><div class="readout-val" id="sn-wt">${d.measured_weight_g.toFixed(2)} g</div><div class="readout-sub">Net <span id="sn-net">${d.net_weight_g.toFixed(2)}</span> g</div></div>
+        <div class="readout-cell"><div class="readout-label">Calibrated weight</div><div class="readout-val" id="sn-wt">${fmtG(d.measured_weight_g, 2)} g</div><div class="readout-sub">Net <span id="sn-net">${fmtG(d.net_weight_g, 2)}</span> g</div></div>
         <div class="readout-cell"><div class="readout-label">Raw HX711 reading</div><div class="readout-val" id="sn-raw">${d.raw_reading}</div><div class="readout-sub">Filtered <span id="sn-filt">${d.filtered_raw}</span></div></div>
         <div class="readout-cell"><div class="readout-label">Scale stability</div><div class="readout-val" id="sn-stab">${d.stable ? 'Stable' : 'Settling'}</div><div class="readout-sub" id="sn-health">Health: ${esc(d.sensor_health)}</div></div>
         <div class="readout-cell"><div class="readout-label">Reed switch</div><div class="readout-val" id="sn-door">${d.open ? 'Open' : 'Closed'}</div><div class="readout-sub" id="sn-conn">${d.sensor_connected ? 'Load cell connected' : 'Load cell disconnected'}</div></div>
@@ -597,37 +895,92 @@
   function patchSensorsLive() {
     const d = S.drawer;
     if (!d) return;
-    if ($('sn-wt')) $('sn-wt').textContent = d.measured_weight_g.toFixed(2) + ' g';
-    if ($('sn-net')) $('sn-net').textContent = d.net_weight_g.toFixed(2);
-    if ($('sn-raw')) $('sn-raw').textContent = d.raw_reading;
+    if (rollNum('sn-wt', d.measured_weight_g, (v) => fmtG(v, 2) + ' g', 0.2)) flashCell($('sn-wt'), 'flash');
+    tweenNum('sn-net', d.net_weight_g, (v) => fmtG(v, 2), 240);
+    rollNum('sn-raw', d.raw_reading, (v) => String(Math.round(v)), Infinity);
     if ($('sn-filt')) $('sn-filt').textContent = d.filtered_raw;
+    const prevStab = S.prev.snStab;
+    S.prev.snStab = d.stable;
     if ($('sn-stab')) $('sn-stab').textContent = d.stable ? 'Stable' : 'Settling';
+    if (prevStab !== undefined && prevStab !== d.stable) flashCell($('sn-stab'), d.stable ? 'flash-ok' : 'flash-warn');
     if ($('sn-health')) $('sn-health').textContent = 'Health: ' + d.sensor_health;
+    const prevDoor = S.prev.snDoor;
+    S.prev.snDoor = d.open;
     if ($('sn-door')) $('sn-door').textContent = d.open ? 'Open' : 'Closed';
+    if (prevDoor !== undefined && prevDoor !== d.open) flashCell($('sn-door'), d.open ? 'flash-warn' : 'flash-ok');
     if ($('sn-conn')) $('sn-conn').textContent = d.sensor_connected ? 'Load cell connected' : 'Load cell disconnected';
     if ($('sim-door')) $('sim-door').textContent = d.open ? 'Close drawer' : 'Open drawer';
     if ($('sim-disc')) $('sim-disc').textContent = d.sensor_connected ? 'Disconnect cell' : 'Reconnect cell';
+
+    const pts = S.weights && S.weights.samples;
+    const key = pts && pts.length ? `${pts.length}|${pts[pts.length - 1].ts}|${pts[pts.length - 1].weight_g}` : '';
+    if (key && key !== S.lastChartKey) {
+      const hadPrev = !!S.lastChartKey;
+      S.lastChartKey = key;
+      if (hadPrev && !reducedMotion()) {
+        S.chartPulse = performance.now();
+        animateChartTick();
+        return;
+      }
+    }
     drawWeightChart();
+  }
+
+  function animateChartReveal() {
+    cancelAnimationFrame(S.chartRaf);
+    if (reducedMotion() || document.hidden) { S.chartProg = 1; drawWeightChart(); return; }
+    S.chartProg = 0;
+    const start = performance.now();
+    const dur = 420;
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / dur);
+      S.chartProg = 1 - Math.pow(1 - t, 3);
+      drawWeightChart();
+      if (t < 1) S.chartRaf = requestAnimationFrame(step);
+    };
+    S.chartRaf = requestAnimationFrame(step);
+  }
+
+  function animateChartTick() {
+    cancelAnimationFrame(S.chartRaf);
+    if (reducedMotion() || document.hidden) { S.chartPulse = 0; drawWeightChart(); return; }
+    const start = performance.now();
+    const step = (now) => {
+      drawWeightChart();
+      if (now - start < 620) S.chartRaf = requestAnimationFrame(step);
+      else { S.chartPulse = 0; drawWeightChart(); }
+    };
+    S.chartRaf = requestAnimationFrame(step);
   }
 
   function drawWeightChart() {
     const canvas = $('weight-chart');
     if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = Math.max(260, Math.round(canvas.clientWidth || 880));
+    const cssH = Math.max(180, Math.round(canvas.clientHeight || 240));
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
     const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.scale(dpr, dpr);
     const isLight = document.documentElement.dataset.theme === 'light';
     const axisText = isLight ? '#1e293b' : '#cbd5e1';
-    const W = canvas.width, H = canvas.height, padL = 56, padR = 16, padT = 18, padB = 26;
+    const W = cssW, H = cssH, padL = 56, padR = 18, padT = 18, padB = 26;
     ctx.clearRect(0, 0, W, H);
     if (!S.weights || !S.weights.samples.length) {
       ctx.fillStyle = axisText;
       ctx.font = '600 13px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('No weight samples recorded yet.', W / 2, H / 2);
-      ctx.textAlign = 'left';
+      ctx.restore();
       return;
     }
     const pts = S.weights.samples;
     const gridCol = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(203,213,225,0.16)';
+    const zeroCol = isLight ? 'rgba(4,120,87,0.45)' : 'rgba(52,211,153,0.45)';
     const strokeCol = isLight ? '#0369a1' : '#38bdf8';
     const fillTop = isLight ? 'rgba(3,105,161,0.22)' : 'rgba(56,189,248,0.26)';
     const fillBot = isLight ? 'rgba(3,105,161,0.02)' : 'rgba(56,189,248,0.02)';
@@ -645,13 +998,30 @@
       const y = padT + (g / 4) * plotH;
       const val = mx - (g / 4) * (mx - mn);
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-      ctx.fillText(val.toFixed(1) + ' g', 6, y + 4);
+      ctx.fillText(fmtG(val, 1) + ' g', 6, y + 4);
+    }
+
+    // Tare / zero baseline reference
+    if (mn <= 0 && mx >= 0) {
+      const zy = padT + ((mx - 0) / (mx - mn)) * plotH;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = zeroCol;
+      ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(W - padR, zy); ctx.stroke();
+      ctx.restore();
     }
 
     const coords = pts.map((p, i) => [
       padL + (i / Math.max(1, pts.length - 1)) * plotW,
       padT + ((mx - p.weight_g) / (mx - mn)) * plotH
     ]);
+
+    // Left-to-right GPU-cheap clipped reveal
+    const prog = S.chartProg != null ? S.chartProg : 1;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL - 2, 0, (plotW + 8) * prog, H);
+    ctx.clip();
 
     const grad = ctx.createLinearGradient(0, padT, 0, H - padB);
     grad.addColorStop(0, fillTop);
@@ -665,10 +1035,29 @@
     ctx.fill();
 
     ctx.strokeStyle = strokeCol;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.4;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.beginPath();
     coords.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
     ctx.stroke();
+    ctx.restore();
+
+    // Live terminal dot & packet pulse ring
+    if (prog >= 0.99) {
+      const [lx, ly] = coords[coords.length - 1];
+      if (S.chartPulse > 0) {
+        const pt = Math.min(1, (performance.now() - S.chartPulse) / 620);
+        ctx.save();
+        ctx.strokeStyle = strokeCol;
+        ctx.globalAlpha = (1 - pt) * 0.75;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(lx, ly, 4 + pt * 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.fillStyle = strokeCol;
+      ctx.beginPath(); ctx.arc(lx, ly, 3.8, 0, Math.PI * 2); ctx.fill();
+    }
 
     if (S.hoverIdx >= 0 && S.hoverIdx < coords.length) {
       const [hx, hy] = coords[S.hoverIdx];
@@ -676,10 +1065,26 @@
       ctx.strokeStyle = axisText;
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke();
-      ctx.fillStyle = strokeCol;
-      ctx.beginPath(); ctx.arc(hx, hy, 5, 0, Math.PI * 2); ctx.fill();
-      if ($('sn-hover')) $('sn-hover').textContent = `${sp.weight_g.toFixed(2)} g (raw ${sp.raw}, ${sp.stable ? 'stable' : 'settling'})`;
+      ctx.fillStyle = isLight ? '#ffffff' : '#080a0f';
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(hx, hy, 5.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const label = `${fmtG(sp.weight_g, 2)} g`;
+      ctx.font = '700 11px system-ui, sans-serif';
+      const tw = ctx.measureText(label).width + 14;
+      const bx = Math.min(W - padR - tw, Math.max(padL, hx - tw / 2));
+      const by = Math.max(4, hy - 30);
+      ctx.fillStyle = isLight ? '#090d16' : '#f8fafc';
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(bx, by, tw, 20, 4) : ctx.rect(bx, by, tw, 20);
+      ctx.fill();
+      ctx.fillStyle = isLight ? '#f8fafc' : '#090d16';
+      ctx.fillText(label, bx + 7, by + 13.5);
+      if ($('sn-hover')) $('sn-hover').textContent = `${fmtG(sp.weight_g, 2)} g (raw ${sp.raw}, ${sp.stable ? 'stable' : 'settling'})`;
+    } else if ($('sn-hover')) {
+      $('sn-hover').textContent = 'Move cursor over chart to inspect samples';
     }
+    ctx.restore();
   }
 
   // --- EVENTS & SETTINGS ---
@@ -706,7 +1111,7 @@
             ${(S.dash && S.dash.hub_mode) ? `<a class="btn-ghost btn-sm" href="/api/events/export.csv" download="dargy-events.csv">Export CSV</a>` : ''}
           </div>
         </div>
-        <div class="timeline">${renderTimeline(evts)}</div>
+        <div class="timeline timeline-fresh">${renderTimeline(evts)}</div>
       </div>`;
   }
 
@@ -756,14 +1161,14 @@
               <span>Controller memory (${(dg.free_heap / 1024).toFixed(0)} KB free, min ${(dg.min_free_heap / 1024).toFixed(0)} KB)</span>
               <span>${heapPct}%</span>
             </div>
-            <div class="progress"><div style="width:${heapPct}%"></div></div>
+            <div class="progress"><div style="--p:${(heapPct / 100).toFixed(3)}"></div></div>
           </div>
           <div style="margin:.8rem 0">
             <div class="row-gap xs muted" style="justify-content:space-between;margin-bottom:.28rem">
               <span>Flash storage (${(dg.littlefs_used_bytes / 1024).toFixed(1)} / ${(dg.littlefs_total_bytes / 1024).toFixed(1)} KB)</span>
               <span>${fsPct}%</span>
             </div>
-            <div class="progress ${fsPct > 80 ? 'warn' : 'ok'}"><div style="width:${fsPct}%"></div></div>
+            <div class="progress ${fsPct > 80 ? 'warn' : 'ok'}"><div style="--p:${(fsPct / 100).toFixed(3)}"></div></div>
           </div>
           <div class="inset-box xs">Battery monitoring: <strong>Unavailable</strong> — no voltage or current sensing hardware is wired to this controller.</div>
           <div class="row-gap">
@@ -792,7 +1197,7 @@
             </div>
           </div>
           <div class="xs muted" id="ota-job-msg">Ready.</div>
-          <div class="progress hidden" id="ota-job-prog" style="margin-top:.45rem"><div id="ota-job-bar" style="width:0%"></div></div>
+          <div class="progress hidden" id="ota-job-prog" style="margin-top:.45rem"><div id="ota-job-bar" style="--p:0"></div></div>
           <pre class="inset-box xs hidden" id="ota-job-log" style="margin:.55rem 0 0;max-height:160px;overflow:auto;white-space:pre-wrap"></pre>
         </div>` : `<div class="inset-box xs muted" style="margin-bottom:.9rem">Automatic build &amp; update requires running the dashboard through Laptop Hub (<code>run_dargy.bat</code>). Manual <code>.bin</code> upload works standalone below.</div>`}
         <div class="grid-2">
@@ -810,7 +1215,7 @@
               <button class="btn btn-sm" id="ota-main-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
               <span class="xs muted" id="ota-main-state"></span>
             </div>
-            <div class="progress hidden" id="ota-main-prog" style="margin-top:.55rem"><div id="ota-main-bar" style="width:0%"></div></div>
+            <div class="progress hidden" id="ota-main-prog" style="margin-top:.55rem"><div id="ota-main-bar" style="--p:0"></div></div>
           </div>
 
           <div class="inset-box" style="margin-bottom:0">
@@ -828,7 +1233,7 @@
               <button class="btn btn-sm" id="ota-cam-btn" type="button"${S.otaBusy ? ' disabled' : ''}>Upload &amp; reboot</button>
               <span class="xs muted" id="ota-cam-state"></span>
             </div>
-            <div class="progress hidden" id="ota-cam-prog" style="margin-top:.55rem"><div id="ota-cam-bar" style="width:0%"></div></div>
+            <div class="progress hidden" id="ota-cam-prog" style="margin-top:.55rem"><div id="ota-cam-bar" style="--p:0"></div></div>
           </div>
         </div>
       </div>`;
@@ -837,8 +1242,20 @@
   function bindDynamicHandlers() {
     if (S.view === 'overview') bindOverview();
     else if (S.view === 'drawer') {
-      $('dr-cap').onclick = () => withBtnBusy($('dr-cap'), 'Capturing...', () =>
-        api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } }).then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err')));
+      $('dr-cap').onclick = () => withBtnBusy($('dr-cap'), 'Capturing...', () => {
+        triggerShutter($('dr-cam-box'));
+        return api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } }).then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err'));
+      });
+      const drSlider = $('dr-bright');
+      if (drSlider) {
+        syncRangeFill(drSlider);
+        drSlider.oninput = () => {
+          const val = parseInt(drSlider.value, 10) || 0;
+          syncRangeFill(drSlider);
+          if ($('dr-bright-label')) $('dr-bright-label').textContent = val > 0 ? ('Preview ' + val + '%') : 'Off';
+          setLedGlow($('dr-cam-box'), val > 0, val);
+        };
+      }
       $('dr-led-apply').onclick = () => api('/api/drawers/drawer-1/lighting', { method: 'POST', json: { on: true, brightness: parseInt($('dr-bright').value, 10) } }).then(() => { toast('Lighting updated', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err'));
       $('dr-led-off').onclick = () => api('/api/drawers/drawer-1/lighting', { method: 'POST', json: { on: false, brightness: 0 } }).then(() => { toast('Lighting turned off'); loadViewData(true); }).catch((e) => toast(e.message, 'err'));
       $('dr-tare').onclick = () => confirmTare();
@@ -879,14 +1296,18 @@
       if ($('cm-snap')) $('cm-snap').onclick = () => { S.camMode = 'snapshot'; S.renderedView = null; render(true); };
       if ($('cm-live')) $('cm-live').onclick = () => { S.camMode = 'stream'; S.renderedView = null; render(true); };
       if ($('cm-ann')) $('cm-ann').onclick = () => { S.camMode = 'annotated'; S.renderedView = null; render(true); };
-      if ($('cam-cv-btn')) $('cam-cv-btn').onclick = () => withBtnBusy($('cam-cv-btn'), 'Analyzing...', () =>
-        api('/api/hub/analyze', { method: 'POST', json: {} }).then((r) => {
+      if ($('cam-cv-btn')) $('cam-cv-btn').onclick = () => withBtnBusy($('cam-cv-btn'), 'Analyzing...', () => {
+        restartClass($('cam-view-box'), 'scanning');
+        return api('/api/hub/analyze', { method: 'POST', json: {} }).then((r) => {
           S.camMode = 'annotated';
           toast((r.recognition && r.recognition.note) || 'Frame analyzed', 'ok');
           loadViewData(true);
-        }).catch((e) => toast(e.message, 'err')));
-      $('cam-cap-btn').onclick = () => withBtnBusy($('cam-cap-btn'), 'Capturing...', () =>
-        api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } }).then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err')));
+        }).catch((e) => toast(e.message, 'err'));
+      });
+      $('cam-cap-btn').onclick = () => withBtnBusy($('cam-cap-btn'), 'Capturing...', () => {
+        triggerShutter($('cam-view-box'));
+        return api('/api/camera/capture', { method: 'POST', json: { drawer_id: 'drawer-1' } }).then(() => { toast('Snapshot saved', 'ok'); loadViewData(true); }).catch((e) => toast(e.message, 'err'));
+      });
       document.querySelectorAll('[data-rec-verify]').forEach((b) => b.onclick = () => {
         const recId = b.dataset.recVerify;
         const rec = (S.recs || []).find((x) => x.id === recId) || {};
@@ -907,14 +1328,23 @@
         });
       });
     } else if (S.view === 'sensors') {
-      drawWeightChart();
+      if (S.drawer) {
+        rollNum('sn-wt', S.drawer.measured_weight_g, (v) => fmtG(v, 2) + ' g', Infinity);
+        rollNum('sn-raw', S.drawer.raw_reading, (v) => String(Math.round(v)), Infinity);
+      }
+      animateChartReveal();
       const cv = $('weight-chart');
       if (cv) {
+        if (_chartRO) { _chartRO.disconnect(); _chartRO = null; }
+        if (window.ResizeObserver) {
+          _chartRO = new ResizeObserver(() => { if (S.view === 'sensors') drawWeightChart(); });
+          _chartRO.observe(cv);
+        }
         cv.onmousemove = (ev) => {
           if (!S.weights || !S.weights.samples.length) return;
           const r = cv.getBoundingClientRect();
-          const x = ((ev.clientX - r.left) / r.width) * cv.width;
-          const rel = Math.max(0, Math.min(1, (x - 56) / (cv.width - 72)));
+          const x = ev.clientX - r.left;
+          const rel = Math.max(0, Math.min(1, (x - 56) / Math.max(1, r.width - 74)));
           S.hoverIdx = Math.round(rel * (S.weights.samples.length - 1));
           drawWeightChart();
         };
@@ -976,9 +1406,9 @@
         S.otaBusy = true;
         if (btnMain) btnMain.disabled = true;
         if (btnCam) btnCam.disabled = true;
-        progEl.classList.remove('hidden');
-        progEl.classList.remove('ok');
-        barEl.style.width = '0%';
+        progEl.classList.remove('hidden', 'ok');
+        progEl.classList.add('is-active');
+        setBarProgress(barEl, 0);
         stateEl.textContent = 'Uploading 0%...';
 
         const xhr = new XMLHttpRequest();
@@ -989,12 +1419,13 @@
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable) {
             const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
-            barEl.style.width = pct + '%';
+            setBarProgress(barEl, pct);
             stateEl.textContent = pct < 100 ? ('Uploading ' + pct + '%...') : 'Flashing & verifying...';
           }
         };
         const finish = (msg, kind) => {
           S.otaBusy = false;
+          progEl.classList.remove('is-active');
           if (btnMain) btnMain.disabled = false;
           if (btnCam) btnCam.disabled = false;
           if (stateEl) stateEl.textContent = msg;
@@ -1010,7 +1441,7 @@
             finish(msg, 'err');
             return;
           }
-          barEl.style.width = '100%';
+          setBarProgress(barEl, 100);
           progEl.classList.add('ok');
           stateEl.textContent = 'Rebooting device...';
           let tries = 0;
@@ -1050,9 +1481,10 @@
         msgEl.textContent = job.message || job.error || 'Ready.';
         if (job.stage && job.stage !== 'idle') {
           progEl.classList.remove('hidden');
+          progEl.classList.toggle('is-active', !!job.running);
           progEl.classList.toggle('ok', job.stage === 'done');
           progEl.classList.toggle('warn', job.stage === 'failed');
-          barEl.style.width = (pctMap[job.stage] || 15) + '%';
+          setBarProgress(barEl, pctMap[job.stage] || 15);
         }
         if (job.log_tail) {
           logEl.classList.remove('hidden');
@@ -1181,30 +1613,70 @@
 
   function render(forceRebuild = true) {
     const [t, sub] = TITLES[S.view] || ['Dargy', ''];
-    $('page-title').textContent = t;
-    $('page-subtitle').textContent = sub;
+    const titleEl = $('page-title');
+    if (titleEl.textContent !== t) {
+      titleEl.textContent = t;
+      $('page-subtitle').textContent = sub;
+      restartClass(titleEl, 'swap');
+      restartClass($('page-subtitle'), 'swap');
+    } else {
+      $('page-subtitle').textContent = sub;
+    }
 
     if (S.dash) {
       $('sim-banner').classList.toggle('hidden', !S.dash.simulation_mode);
-      $('esp-badge').textContent = S.dash.hub_mode
+      const espB = $('esp-badge');
+      espB.textContent = S.dash.hub_mode
         ? ('Hub: ' + (S.dash.storage_engine === 'sqlite' ? 'SQLite' : 'Active'))
         : (S.dash.system.esp32_online ? 'Controller: Online' : 'Controller: Offline');
-      $('esp-badge').className = 'badge ' + (S.dash.hub_mode ? 'badge-info' : (S.dash.system.esp32_online ? 'badge-ok' : 'badge-err'));
-      $('drawer-badge').textContent = S.dash.drawer.open ? 'Drawer: Open' : 'Drawer: Closed';
-      $('drawer-badge').className = 'badge ' + (S.dash.drawer.open ? 'badge-warn' : 'badge-ok');
-      $('cam-badge').textContent = S.dash.camera.online ? 'Camera: Online' : 'Camera: Offline';
-      $('cam-badge').className = 'badge ' + (S.dash.camera.online ? 'badge-ok' : 'badge-err');
+      espB.classList.toggle('badge-info', !!S.dash.hub_mode);
+      espB.classList.toggle('badge-ok', !S.dash.hub_mode && !!S.dash.system.esp32_online);
+      espB.classList.toggle('badge-err', !S.dash.hub_mode && !S.dash.system.esp32_online);
+      const prevBadgeDoor = S.prev.tbDoor;
+      S.prev.tbDoor = S.dash.drawer.open;
+      const drB = $('drawer-badge');
+      drB.textContent = S.dash.drawer.open ? 'Drawer: Open' : 'Drawer: Closed';
+      drB.classList.toggle('badge-warn', !!S.dash.drawer.open);
+      drB.classList.toggle('badge-ok', !S.dash.drawer.open);
+      if (prevBadgeDoor !== undefined && prevBadgeDoor !== S.dash.drawer.open) restartClass(drB, 'state-snap');
+      const prevBadgeCam = S.prev.tbCam;
+      S.prev.tbCam = S.dash.camera.online;
+      const camB = $('cam-badge');
+      camB.textContent = S.dash.camera.online ? 'Camera: Online' : 'Camera: Offline';
+      camB.classList.toggle('badge-ok', !!S.dash.camera.online);
+      camB.classList.toggle('badge-err', !S.dash.camera.online);
+      if (prevBadgeCam !== undefined && prevBadgeCam !== S.dash.camera.online) restartClass(camB, 'state-snap');
 
       const nv = S.dash.summary.needs_verification_count || 0;
-      $('verify-nav-badge').textContent = nv;
-      $('verify-nav-badge').classList.toggle('hidden', nv === 0);
+      const prevNv = S.prev.verifyCount;
+      S.prev.verifyCount = nv;
+      const pill = $('verify-nav-badge');
+      pill.textContent = nv;
+      pill.classList.toggle('hidden', nv === 0);
+      if (prevNv !== undefined && prevNv !== nv && nv > 0) restartClass(pill, 'bump');
     }
+
+    const vc = $('view-container');
+    const playEnter = (isFirst) => {
+      if (reducedMotion()) return;
+      vc.classList.remove('enter-fwd', 'enter-bwd', 'boot');
+      if (isFirst) {
+        vc.classList.add('boot');
+        setTimeout(() => vc.classList.remove('boot'), 560);
+      } else {
+        const cls = (S.navDir || 1) >= 0 ? 'enter-fwd' : 'enter-bwd';
+        requestAnimationFrame(() => vc.classList.add(cls));
+      }
+    };
 
     if (S.view === 'overview') {
       if (S.renderedView !== 'overview') {
-        $('view-container').innerHTML = renderOverviewShell();
+        vc.innerHTML = renderOverviewShell();
         S.renderedView = 'overview';
         bindDynamicHandlers();
+        const isFirst = !S.booted;
+        S.booted = true;
+        playEnter(isFirst);
       }
       patchOverview();
       return;
@@ -1219,6 +1691,33 @@
       return;
     }
 
+    if (!forceRebuild && S.view === 'camera' && S.renderedView === 'camera') {
+      const c = S.cam || {};
+      const recsSig = (S.recs || []).map((r) => `${r.id}:${r.status}:${r.verified_by_user ? 1 : 0}`).join(',');
+      const sig = `${c.online}|${c.latest_capture_id}|${c.latest_capture_ts}|${c.last_error || ''}|${recsSig}`;
+      if (sig === S.prev.camSig) return;
+      S.prev.camSig = sig;
+    }
+
+    if (!forceRebuild && S.view === 'drawer' && S.renderedView === 'drawer') {
+      const dr = S.drawer || {};
+      const sig = `${dr.open}|${fmtG(dr.measured_weight_g, 1)}|${fmtG(dr.empty_container_g, 1)}|${dr.led_on}|${dr.led_brightness}|${dr.last_capture_id}|${dr.estimated_item_count}`;
+      if (sig === S.prev.drSig) return;
+      S.prev.drSig = sig;
+    }
+
+    if (S.view === 'camera' && S.cam) {
+      const c = S.cam;
+      const recsSig = (S.recs || []).map((r) => `${r.id}:${r.status}:${r.verified_by_user ? 1 : 0}`).join(',');
+      S.prev.camSig = `${c.online}|${c.latest_capture_id}|${c.latest_capture_ts}|${c.last_error || ''}|${recsSig}`;
+    }
+    if (S.view === 'drawer' && S.drawer) {
+      const dr = S.drawer;
+      S.prev.drSig = `${dr.open}|${fmtG(dr.measured_weight_g, 1)}|${fmtG(dr.empty_container_g, 1)}|${dr.led_on}|${dr.led_brightness}|${dr.last_capture_id}|${dr.estimated_item_count}`;
+    }
+
+    if (S.view !== 'sensors' && _chartRO) { _chartRO.disconnect(); _chartRO = null; }
+
     let html = '';
     if (S.view === 'drawer') html = renderDrawerHtml();
     else if (S.view === 'inventory') html = renderInventoryHtml();
@@ -1226,8 +1725,10 @@
     else if (S.view === 'sensors') html = renderSensorsHtml();
     else if (S.view === 'events') html = renderEventsHtml();
     else if (S.view === 'settings') html = renderSettingsHtml();
-    $('view-container').innerHTML = html;
+    vc.innerHTML = html;
     S.renderedView = S.view;
+    if (forceRebuild) playEnter(!S.booted);
+    S.booted = true;
     bindDynamicHandlers();
   }
 
@@ -1260,20 +1761,35 @@
   }
 
   function switchView(view) {
+    if (view === S.view && S.renderedView === view) { setSidebarOpen(false); return; }
+    const fromIdx = VIEW_ORDER.indexOf(S.view);
+    const toIdx = VIEW_ORDER.indexOf(view);
+    S.navDir = toIdx >= fromIdx ? 1 : -1;
     S.view = view;
     S.renderedView = null;
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
-    $('sidebar').classList.remove('open');
+    setNavIndicator(false);
+    setSidebarOpen(false);
+    if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
     loadViewData(true);
   }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    const idx = parseInt(e.key, 10) - 1;
+    if (idx >= 0 && idx < VIEW_ORDER.length) switchView(VIEW_ORDER[idx]);
+  });
 
   function connectWs(port) {
     try {
       const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
       const ws = new WebSocket(proto + location.hostname + ':' + (port || 81) + '/ws');
       S.ws = ws;
-      ws.onopen = () => setConn(true, 'Live (WebSocket)');
+      ws.onopen = () => setConn(true, 'Live (WebSocket)', true);
       ws.onmessage = () => {
+        restartClass($('conn-dot'), 'ping');
         if (S.view === 'overview' || S.view === 'sensors' || S.view === 'drawer') loadViewData(false);
       };
       ws.onclose = () => {
@@ -1288,16 +1804,24 @@
     if (btn && btn.dataset.view) switchView(btn.dataset.view);
   };
   $('sim-jump-btn').onclick = () => switchView('sensors');
-  $('menu-toggle').onclick = () => $('sidebar').classList.toggle('open');
+  $('menu-toggle').onclick = () => setSidebarOpen(!$('sidebar').classList.contains('open'));
+  if ($('sidebar-scrim')) $('sidebar-scrim').onclick = () => setSidebarOpen(false);
   $('pin-btn').onclick = promptPin;
   $('theme-toggle').onclick = () => {
     const html = document.documentElement;
     const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    if (!reducedMotion()) {
+      html.classList.add('theme-animating');
+      setTimeout(() => html.classList.remove('theme-animating'), 260);
+    }
     html.dataset.theme = next;
     localStorage.setItem('sb_theme', next);
     $('theme-toggle').textContent = next === 'dark' ? 'Light theme' : 'Dark theme';
     if (S.view === 'sensors') drawWeightChart();
   };
+
+  window.addEventListener('resize', () => setNavIndicator(true));
+  requestAnimationFrame(() => setNavIndicator(true));
 
   const savedTheme = localStorage.getItem('sb_theme');
   if (savedTheme) {
