@@ -476,6 +476,16 @@ class HubDatabase:
                 out.append(d)
             return out
 
+    def get_recognition(self, rec_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM recognitions WHERE id=?", (rec_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["external_cv_available"] = bool(d["external_cv_available"])
+            d["verified_by_user"] = bool(d["verified_by_user"])
+            return d
+
     def verify_recognition(self, rec_id: str, category: str, item_id: Optional[str]) -> bool:
         with self._lock, self._conn:
             cur = self._conn.execute(
