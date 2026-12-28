@@ -848,10 +848,11 @@
             </div>
           </div>
           ${isHub ? `
-          <div class="row-gap" style="margin-bottom:.65rem">
+          <div class="row-gap" style="margin-bottom:.65rem;flex-wrap:wrap">
             <button class="${mode === 'snapshot' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-snap" type="button">Snapshot</button>
             ${hasStream ? `<button class="${mode === 'stream' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-live" type="button">Live stream</button>` : ''}
             <button class="${mode === 'annotated' ? 'btn' : 'btn-ghost'} btn-sm" id="cm-ann" type="button">CV overlay</button>
+            ${hasStream ? `<button class="${S.fastStream ? 'btn-warn' : 'btn-ghost'} btn-sm" id="cm-fast" type="button" title="Switches live stream to low-res QVGA (q=28) for lowest latency. Snapshots stay full XGA HD.">${S.fastStream ? 'High speed: ON' : 'High speed'}</button>` : ''}
           </div>` : ''}
           <div class="cam-box" id="cam-view-box" style="--led-level:${S.dash && S.dash.drawer && S.dash.drawer.led_on ? Math.max(0.18, S.dash.drawer.led_brightness / 100).toFixed(2) : 0}">${frameHtml}${camStateHtml}<div class="cam-reticle" aria-hidden="true"></div><div class="cam-scan" aria-hidden="true"></div></div>
           <p class="xs muted" style="margin:.65rem 0">Signal: ${c.rssi} dBm, free PSRAM ${(c.free_psram / 1024).toFixed(0)} KB. Vision: <strong>${isHub ? 'Laptop OpenCV + pHash/HSV active' : (c.external_cv_enabled ? (c.external_cv_available ? 'Online' : 'Configured but unreachable') : 'Manual review')}</strong>.</p>
@@ -1154,9 +1155,16 @@
           </div>
           <div class="row-gap" style="margin:.4rem 0 .75rem">
             <label><input type="checkbox" id="s-sim" ${s.sensor.simulation_mode ? 'checked' : ''}> Simulation mode</label>
+            <label><input type="checkbox" id="s-weight-off" ${s.sensor.weight_sensor_enabled === false ? 'checked' : ''}> Disable weight sensor (AI estimates count &amp; weight)</label>
             <label><input type="checkbox" id="s-extcv" ${s.camera.external_cv_enabled ? 'checked' : ''}> Enable external vision endpoint</label>
           </div>
           <div class="field"><label for="s-cvurl">External vision URL (optional)</label><input id="s-cvurl" value="${esc(s.camera.external_cv_url)}" placeholder="http://192.168.1.50:5055/recognize"></div>
+          <div class="field"><label for="s-streammode">Live stream speed mode</label>
+            <select id="s-streammode">
+              <option value="balanced" ${(s.camera.live_stream_mode || 'balanced') !== 'high_speed' ? 'selected' : ''}>Balanced (VGA, sharper quality)</option>
+              <option value="high_speed" ${s.camera.live_stream_mode === 'high_speed' ? 'selected' : ''}>High speed / low latency (QVGA, max FPS)</option>
+            </select>
+          </div>
           <button class="btn btn-sm" id="s-save-btn" type="submit">Save changes</button>
         </form>
 
@@ -1211,7 +1219,7 @@
           <pre class="inset-box xs hidden" id="ota-job-log" style="margin:.55rem 0 0;max-height:160px;overflow:auto;white-space:pre-wrap"></pre>
         </div>` : `<div class="inset-box xs muted" style="margin-bottom:.9rem">Automatic build &amp; update requires running the dashboard through Laptop Hub (<code>run_dargy.bat</code>). Manual <code>.bin</code> upload works standalone below.</div>`}
         <div class="grid-2">
-          <div class="inset-box" style="margin-bottom:0">
+          <div class="inset-box" style="margin-bottom:0;display:flex;flex-direction:column">
             <div class="row-gap" style="justify-content:space-between;margin-bottom:.35rem">
               <strong>Main ESP32</strong>
               <div class="row-gap">
@@ -1220,7 +1228,7 @@
               </div>
             </div>
             <p class="xs muted" style="margin:.2rem 0 .65rem">Upload compiled <code>main_controller.ino.bin</code> (max 1.5 MB). Reboots automatically when verified.</p>
-            <div class="field">
+            <div class="field" style="margin-top:auto">
               <label class="dropzone" id="ota-main-drop" for="ota-main-file">
                 <input type="file" id="ota-main-file" accept=".bin" aria-label="Main ESP32 firmware binary">
                 <span class="dropzone-title" id="ota-main-drop-title">Drop main_controller.ino.bin here</span>
@@ -1234,7 +1242,7 @@
             <div class="progress hidden" id="ota-main-prog" style="margin-top:.55rem"><div id="ota-main-bar" style="--p:0"></div></div>
           </div>
 
-          <div class="inset-box" style="margin-bottom:0">
+          <div class="inset-box" style="margin-bottom:0;display:flex;flex-direction:column">
             <div class="row-gap" style="justify-content:space-between;margin-bottom:.35rem">
               <strong>ESP32-CAM</strong>
               <div class="row-gap">
@@ -1244,7 +1252,7 @@
             </div>
             <p class="xs muted" style="margin:.2rem 0 .5rem">Upload compiled <code>camera_controller.ino.bin</code> (<code>min_spiffs</code>). Proxied through controller; token stays private.</p>
             <div class="field"><label for="ota-cam-ip">Camera IP (auto-detected if online)</label><input id="ota-cam-ip" value="${esc(S.cam && S.cam.ip ? S.cam.ip : '')}" placeholder="e.g. 172.16.147.13"></div>
-            <div class="field">
+            <div class="field" style="margin-top:auto">
               <label class="dropzone" id="ota-cam-drop" for="ota-cam-file">
                 <input type="file" id="ota-cam-file" accept=".bin" aria-label="ESP32-CAM firmware binary">
                 <span class="dropzone-title" id="ota-cam-drop-title">Drop camera_controller.ino.bin here</span>
@@ -1318,6 +1326,17 @@
       if ($('cm-snap')) $('cm-snap').onclick = () => { S.camMode = 'snapshot'; S.renderedView = null; render(true); };
       if ($('cm-live')) $('cm-live').onclick = () => { S.camMode = 'stream'; S.renderedView = null; render(true); };
       if ($('cm-ann')) $('cm-ann').onclick = () => { S.camMode = 'annotated'; S.renderedView = null; render(true); };
+      if ($('cm-fast')) $('cm-fast').onclick = () => {
+        const next = !S.fastStream;
+        S.fastStream = next;
+        api('/api/settings', {
+          method: 'PUT',
+          json: { camera: { live_stream_mode: next ? 'high_speed' : 'balanced' } }
+        }).then(() => {
+          toast(next ? 'High speed stream enabled (QVGA, low latency)' : 'Balanced stream enabled (VGA)', 'ok');
+          if (S.camMode === 'stream') { S.renderedView = null; render(true); }
+        }).catch((e) => toast(e.message, 'err'));
+      };
       const camImg = $('cam-live-img');
       const camOverlay = $('cam-state-overlay');
       if (camImg && camOverlay) {
@@ -1420,11 +1439,14 @@
           method: 'PUT',
           json: {
             device_name: $('s-name').value.trim(), network: net,
-            sensor: { ema_alpha: parseFloat($('s-alpha').value), deadband_g: parseFloat($('s-dead').value), simulation_mode: $('s-sim').checked },
+            sensor: { ema_alpha: parseFloat($('s-alpha').value), deadband_g: parseFloat($('s-dead').value), simulation_mode: $('s-sim').checked, weight_sensor_enabled: !$('s-weight-off').checked },
             lighting: { default_brightness: parseInt($('s-bright').value, 10), timeout_s: parseInt($('s-ltime').value, 10) },
-            camera: { external_cv_enabled: $('s-extcv').checked, external_cv_url: $('s-cvurl').value.trim() }
+            camera: { external_cv_enabled: $('s-extcv').checked, external_cv_url: $('s-cvurl').value.trim(), live_stream_mode: $('s-streammode') ? $('s-streammode').value : 'balanced' }
           }
-        }).then(() => { toast('Changes saved', 'ok'); loadViewData(true); }).catch((err) => toast(err.message, 'err')));
+        }).then(() => {
+          if ($('s-streammode')) S.fastStream = $('s-streammode').value === 'high_speed';
+          toast('Changes saved', 'ok'); loadViewData(true);
+        }).catch((err) => toast(err.message, 'err')));
       };
       $('bk-down').onclick = () => api('/api/backup').then((b) => {
         const a = document.createElement('a');
