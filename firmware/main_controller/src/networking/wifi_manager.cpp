@@ -5,14 +5,58 @@
 #include <ESPmDNS.h>
 #include <WiFi.h>
 
+#if __has_include("../config/secrets.h")
+#include "../config/secrets.h"
+#endif
+
 namespace dargy {
 
 namespace {
 constexpr uint32_t STA_BOOT_TIMEOUT_MS = 15000;
 constexpr uint32_t MAX_BACKOFF_MS      = 60000;
+
+struct KnownWifi {
+    const char* ssid;
+    const char* pass;
+};
+
+#ifdef DARGY_KNOWN_WIFIS
+constexpr KnownWifi kKnownWifis[] = DARGY_KNOWN_WIFIS;
+constexpr size_t kKnownWifiCount = sizeof(kKnownWifis) / sizeof(kKnownWifis[0]);
+#else
+constexpr KnownWifi kKnownWifis[] = {};
+constexpr size_t kKnownWifiCount = 0;
+#endif
 }  // namespace
 
 WiFiManager::WiFiManager(ConfigManager& cfg) : cfg_(cfg) {}
+
+bool WiFiManager::hasStaCredentials() const {
+    return !cfg_.config().network.sta_ssid.empty() || kKnownWifiCount > 0;
+}
+
+void WiFiManager::currentStaCredentials(const char*& out_ssid, const char*& out_pass) const {
+    const auto& net = cfg_.config().network;
+    if (!net.sta_ssid.empty()) {
+        out_ssid = net.sta_ssid.c_str();
+        out_pass = net.sta_pass.c_str();
+        return;
+    }
+    if (kKnownWifiCount > 0) {
+        size_t idx = known_wifi_index_ % kKnownWifiCount;
+        out_ssid = kKnownWifis[idx].ssid;
+        out_pass = kKnownWifis[idx].pass;
+        return;
+    }
+    out_ssid = "";
+    out_pass = "";
+}
+
+void WiFiManager::advanceKnownWifi() {
+    if (cfg_.config().network.sta_ssid.empty() && kKnownWifiCount > 1) {
+        known_wifi_index_ = (known_wifi_index_ + 1) % kKnownWifiCount;
+    }
+}
 
 void WiFiManager::begin() {
     WiFi.persistent(false);
@@ -30,9 +74,10 @@ void WiFiManager::reconfigure() {
     static_ip_tried_ = false;
     using_static_ip_ = false;
     backoff_ms_ = 10000;
+    known_wifi_index_ = 0;
 
     const auto& net = cfg_.config().network;
-    if (net.mode == WifiMode::AP || net.sta_ssid.empty()) {
+    if (net.mode == WifiMode::AP || !hasStaCredentials()) {
         WiFi.mode(WIFI_AP);
         startAp();
         startMdns();
@@ -53,13 +98,20 @@ void WiFiManager::reconfigure() {
 
 void WiFiManager::startAp() {
     const auto& net = cfg_.config().network;
-    bool ok = net.ap_pass.empty()
+    const char* ap_pass = net.ap_pass.c_str();
+#ifdef DARGY_DEFAULT_AP_PASS
+    if (net.ap_pass.empty()) {
+        ap_pass = DARGY_DEFAULT_AP_PASS;
+    }
+#endif
+    bool ok = (!ap_pass || ap_pass[0] == '\0')
                   ? WiFi.softAP(net.ap_ssid.c_str())
-                  : WiFi.softAP(net.ap_ssid.c_str(), net.ap_pass.c_str());
+                  : WiFi.softAP(net.ap_ssid.c_str(), ap_pass);
     ap_active_ = ok;
-    Serial.printf("[WiFi] SoftAP %s (%s) IP=%s\n",
+    Serial.printf("[WiFi] SoftAP %s (%s, %s) IP=%s\n",
                   ok ? "started" : "failed",
                   net.ap_ssid.c_str(),
+                  (!ap_pass || ap_pass[0] == '\0') ? "open" : "WPA2",
                   WiFi.softAPIP().toString().c_str());
 }
 
@@ -71,7 +123,11 @@ void WiFiManager::stopAp() {
 
 void WiFiManager::startSta() {
     const auto& net = cfg_.config().network;
-    if (net.sta_ssid.empty()) return;
+    if (!hasStaCredentials()) return;
+    const char* ssid = "";
+    const char* pass = "";
+    currentStaCredentials(ssid, pass);
+    if (!ssid || ssid[0] == '\0') return;
     sta_attempted_ = true;
     sta_connect_started_ms_ = millis();
     last_sta_retry_ms_ = sta_connect_started_ms_;
@@ -93,8 +149,8 @@ void WiFiManager::startSta() {
         WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     }
 
-    WiFi.begin(net.sta_ssid.c_str(), net.sta_pass.c_str());
-    Serial.printf("[WiFi] Connecting STA to '%s'...\n", net.sta_ssid.c_str());
+    WiFi.begin(ssid, pass);
+    Serial.printf("[WiFi] Connecting STA to '%s'...\n", ssid);
 }
 
 void WiFiManager::startMdns() {
@@ -112,7 +168,7 @@ void WiFiManager::loop() {
     const auto& net = cfg_.config().network;
     uint32_t now = millis();
 
-    if (net.mode == WifiMode::AP || net.sta_ssid.empty()) {
+    if (net.mode == WifiMode::AP || !hasStaCredentials()) {
         return;
     }
 
@@ -154,7 +210,14 @@ void WiFiManager::loop() {
             using_static_ip_ = false;
             WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
         }
-        WiFi.begin(net.sta_ssid.c_str(), net.sta_pass.c_str());
+        advanceKnownWifi();
+        const char* ssid = "";
+        const char* pass = "";
+        currentStaCredentials(ssid, pass);
+        if (ssid && ssid[0] != '\0') {
+            Serial.printf("[WiFi] Retrying STA '%s'...\n", ssid);
+            WiFi.begin(ssid, pass);
+        }
     }
 }
 

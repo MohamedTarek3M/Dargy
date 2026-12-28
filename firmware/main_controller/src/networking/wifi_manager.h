@@ -33,6 +33,11 @@ private:
     uint32_t sta_connect_started_ms_ = 0;
     uint32_t last_sta_retry_ms_ = 0;
     uint32_t backoff_ms_ = 10000;
+    size_t known_wifi_index_ = 0;
+
+    bool hasStaCredentials() const;
+    void currentStaCredentials(const char*& out_ssid, const char*& out_pass) const;
+    void advanceKnownWifi();
 
     void startAp();
     void stopAp();
