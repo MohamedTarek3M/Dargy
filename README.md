@@ -9,9 +9,9 @@ Dargy is a self-contained, local-first automated smart storage drawer system bui
 ## Key Capabilities
 
 - **Standalone ESP32 Host**: Serves the complete HTML5/CSS3/JS dashboard, REST API, and real-time WebSocket updates directly from ESP32 LittleFS.
-- **Weight & Drawer Sensing**: 5 kg straight-bar load cell via HX711 (median + EMA noise filtering, stability detection, outlier rejection, tare, multi-point calibration, disconnect detection) paired with a debounced MC-31 N.O. magnetic reed switch.
-- **Automated Illumination & Local Display**: Two IRLZ44Z MOSFET banks driving 12× 5 mm white straw-hat LEDs via PWM with auto-timeout, plus a 1.47-inch 172×320 ST7789 SPI TFT status display.
-- **Wireless Visual Capture**: Dedicated ESP32-CAM with 160° wide-angle OV2640 capturing stabilized drawer snapshots and uploading JPEGs to the Main ESP32 over Wi-Fi.
+- **Drawer Sensing (Current Build)**: Debounced magnetic reed switch (`MC-38` in BOM). *(5 kg straight-bar load cell / HX711 weight sensing is currently disabled/not used.)*
+- **Automated Illumination**: Two IRLZ44Z MOSFET banks driving 12× 5 mm white straw-hat LEDs via PWM with auto-timeout. *(No local TFT display is used in the current build.)*
+- **Wireless Visual Capture**: Dedicated ESP32-CAM with a **standard OV2640** camera module capturing stabilized drawer snapshots and uploading JPEGs to the Main ESP32 over Wi-Fi.
 - **Honest Inventory & Recognition Engine**: Weight-based single-type quantity estimation with unit-weight profiles, uncertainty flagging, manual verification workflow, bounded event history, and optional external CV sidecar support (gracefully offline-tolerant).
 - **Multi-Drawer Extensible**: Phase 1 ships a single physical drawer (`drawer-1`) while storing drawer-keyed records and reserving `I2C` (`GPIO 21/22`) and `UART/TWAI` (`GPIO 16/17`) expansion pins.
 - **Hardware Simulation Mode**: Isolated simulation mode for testing firmware logic and the dashboard without attached physical sensors, explicitly labeled in all telemetry, TFT screens, and UI banners.
@@ -46,6 +46,7 @@ Smart-Storage-and-Inventory-Management-System-Project/
 
 ## Documentation Index
 
+- [Project Components List (Bill of Materials)](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/documentation/components.md)
 - [System Architecture](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/documentation/architecture.md)
 - [Hardware Connections & Electrical Validation](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/documentation/hardware_connections.md)
 - [Persistent Storage & Data Schemas](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/documentation/storage.md)
