@@ -70,8 +70,135 @@ function Invoke-FlashLittleFs {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
+function Generate-WifiSecretsHeader {
+    $EnvPath = "$Root\.env"
+    $OutPaths = @(
+        "$Root\firmware\main_controller\src\config\secrets.h",
+        "$Root\firmware\camera_controller\src\secrets.h"
+    )
+    $Vars = @{}
+
+    if (Test-Path $EnvPath) {
+        foreach ($line in Get-Content $EnvPath -Encoding UTF8) {
+            $t = $line.Trim()
+            if (-not $t -or $t.StartsWith("#")) { continue }
+            $eq = $t.IndexOf("=")
+            if ($eq -lt 1) { continue }
+            $k = $t.Substring(0, $eq).Trim()
+            $v = $t.Substring($eq + 1)
+            if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
+            $Vars[$k] = $v
+        }
+    }
+
+    $Entries = @()
+    $Indices = $Vars.Keys | Where-Object { $_ -match "^WIFI_SSID_(\d+)$" } |
+        ForEach-Object { [int]$Matches[1] } | Sort-Object -Unique
+
+    foreach ($i in $Indices) {
+        $Ssid = "$($Vars["WIFI_SSID_$i"])"
+        if (-not $Ssid) { continue }
+        $Pass = if ($Vars.ContainsKey("WIFI_PASS_$i")) { "$($Vars["WIFI_PASS_$i"])" } else { "" }
+        $EscSsid = $Ssid.Replace('\', '\\').Replace('"', '\"')
+        $EscPass = $Pass.Replace('\', '\\').Replace('"', '\"')
+        $Entries += "{`"$EscSsid`", `"$EscPass`"}"
+    }
+
+    $Lines = @(
+        "// Auto-generated from .env by scripts/build_firmware.ps1 (gitignored).",
+        "#pragma once"
+    )
+    if ($Entries.Count -gt 0) {
+        $Joined = $Entries -join ", "
+        $Lines += ""
+        $Lines += "#define DARGY_KNOWN_WIFIS { $Joined }"
+        Write-Host "[WiFi] Generated secrets.h with $($Entries.Count) network(s) from .env."
+    } else {
+        Write-Host "[WiFi] No WIFI_SSID_* entries found in .env; generating empty secrets.h."
+    }
+    $ApPass = if ($Vars.ContainsKey("DARGY_AP_PASS")) { "$($Vars["DARGY_AP_PASS"])" } else { "" }
+    if ($ApPass -and $ApPass.Length -ge 8) {
+        $EscApPass = $ApPass.Replace('\', '\\').Replace('"', '\"')
+        $Lines += "#define DARGY_DEFAULT_AP_PASS `"$EscApPass`""
+        Write-Host "[WiFi] Configured Dargy-AP password from .env."
+    } elseif ($ApPass) {
+        Write-Host "[WiFi] Warning: DARGY_AP_PASS must be at least 8 characters for WPA2; ignoring." -ForegroundColor Yellow
+    }
+
+    $Content = ($Lines -join "`n") + "`n"
+    $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    foreach ($OutPath in $OutPaths) {
+        [System.IO.File]::WriteAllText($OutPath, $Content, $Utf8NoBom)
+    }
+}
+
+function Invoke-CompileWithProgress {
+    param(
+        [string]$Label,
+        [string]$Exe,
+        [string[]]$CliArgs
+    )
+    $OutFile = [System.IO.Path]::GetTempFileName()
+    $ErrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $QuotedArgs = ($CliArgs | ForEach-Object {
+            if ($_ -match '\s') { "`"$_`"" } else { $_ }
+        }) -join ' '
+
+        $Proc = Start-Process -FilePath $Exe -ArgumentList $QuotedArgs -NoNewWindow -PassThru `
+            -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
+        $null = $Proc.Handle
+
+        $Start = Get-Date
+        $BarWidth = 24
+        $Pos = 0
+        $Dir = 1
+        while (-not $Proc.HasExited) {
+            $Elapsed = [int]((Get-Date) - $Start).TotalSeconds
+            $Seg = 6
+            $Bar = ""
+            for ($i = 0; $i -lt $BarWidth; $i++) {
+                if ($i -ge $Pos -and $i -lt ($Pos + $Seg)) { $Bar += "#" } else { $Bar += "-" }
+            }
+            Write-Host -NoNewline ("`r  [{0}] {1} ({2}s)   " -f $Bar, $Label, $Elapsed) -ForegroundColor Cyan
+            $Pos += $Dir
+            if ($Pos -le 0) { $Pos = 0; $Dir = 1 }
+            elseif ($Pos -ge ($BarWidth - $Seg)) { $Pos = $BarWidth - $Seg; $Dir = -1 }
+            Start-Sleep -Milliseconds 120
+        }
+        $Proc.WaitForExit()
+        $Proc.Refresh()
+        $ExitCode = if ($null -eq $Proc.ExitCode) { 1 } else { [int]$Proc.ExitCode }
+        $Elapsed = [int]((Get-Date) - $Start).TotalSeconds
+        $FullBar = "#" * $BarWidth
+        if ($ExitCode -eq 0) {
+            Write-Host ("`r  [{0}] {1} - done in {2}s   " -f $FullBar, $Label, $Elapsed) -ForegroundColor Green
+            $OutText = Get-Content $OutFile -Raw -ErrorAction SilentlyContinue
+            if ($OutText) {
+                $Summary = ($OutText -split "`r?`n") | Where-Object { $_ -match "Sketch uses|Global variables" }
+                foreach ($s in $Summary) { Write-Host "  $s" -ForegroundColor DarkGray }
+            }
+        } else {
+            Write-Host ("`r  [{0}] {1} - FAILED in {2}s (exit {3})   " -f $FullBar, $Label, $Elapsed, $ExitCode) -ForegroundColor Red
+            $OutText = Get-Content $OutFile -Raw -ErrorAction SilentlyContinue
+            $ErrText = Get-Content $ErrFile -Raw -ErrorAction SilentlyContinue
+            if ($OutText) { Write-Host $OutText }
+            if ($ErrText) { Write-Host $ErrText -ForegroundColor Red }
+            exit $ExitCode
+        }
+    } finally {
+        Remove-Item $OutFile, $ErrFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($NeedMainBuild -or $NeedCamBuild -or $FlashMain -or $FlashCam) {
     Require-Tool -Path $ArduinoCli -Name "arduino-cli.exe"
+}
+
+if ($NeedMainBuild -or $NeedCamBuild) {
+    Generate-WifiSecretsHeader
 }
 
 if ($NeedDashboardPkg) {
@@ -82,14 +209,23 @@ if ($NeedDashboardPkg) {
 
 if ($NeedMainBuild) {
     Write-Host "[Main ESP32] Compiling firmware (1.5MB OTA x2 + 896KB LittleFS)..."
-    & $ArduinoCli compile --fqbn esp32:esp32:esp32 --build-property upload.maximum_size=1572864 --build-path $MainBuildDir "$Root\firmware\main_controller" --warnings all
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Invoke-CompileWithProgress -Label "Compiling Main ESP32" -Exe $ArduinoCli -CliArgs @(
+        "compile", "--fqbn", "esp32:esp32:esp32",
+        "--build-property", "upload.maximum_size=1572864",
+        "--build-path", $MainBuildDir,
+        "$Root\firmware\main_controller",
+        "--warnings", "all"
+    )
 }
 
 if ($NeedCamBuild) {
     Write-Host "[ESP32-CAM] Compiling firmware (OTA-enabled min_spiffs partition)..."
-    & $ArduinoCli compile --fqbn esp32:esp32:esp32cam:PartitionScheme=min_spiffs --build-path $CamBuildDir "$Root\firmware\camera_controller" --warnings all
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Invoke-CompileWithProgress -Label "Compiling ESP32-CAM" -Exe $ArduinoCli -CliArgs @(
+        "compile", "--fqbn", "esp32:esp32:esp32cam:PartitionScheme=min_spiffs",
+        "--build-path", $CamBuildDir,
+        "$Root\firmware\camera_controller",
+        "--warnings", "all"
+    )
 }
 
 if ($FlashMain) {
