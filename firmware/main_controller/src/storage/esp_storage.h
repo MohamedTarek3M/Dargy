@@ -29,6 +29,9 @@ public:
     bool readText(const std::string& path, std::string& out) override;
     bool writeTextAtomic(const std::string& path, const std::string& content) override;
     bool writeBinaryAtomic(const std::string& path, const uint8_t* data, size_t len) override;
+    bool appendText(const std::string& path, const std::string& content) override;
+    bool writeStreamAtomic(const std::string& path,
+                           const std::function<bool(const StreamSink&)>& producer) override;
     bool readBinary(const std::string& path, std::vector<uint8_t>& out) override;
     bool removeFile(const std::string& path) override;
     bool ensureDir(const std::string& dir) override;
@@ -51,6 +54,9 @@ public:
     bool readText(const std::string& path, std::string& out) override;
     bool writeTextAtomic(const std::string& path, const std::string& content) override;
     bool writeBinaryAtomic(const std::string& path, const uint8_t* data, size_t len) override;
+    bool appendText(const std::string& path, const std::string& content) override;
+    bool writeStreamAtomic(const std::string& path,
+                           const std::function<bool(const StreamSink&)>& producer) override;
     bool readBinary(const std::string& path, std::vector<uint8_t>& out) override;
     bool removeFile(const std::string& path) override;
     bool ensureDir(const std::string& dir) override;

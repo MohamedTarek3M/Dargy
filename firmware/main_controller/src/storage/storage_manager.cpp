@@ -311,27 +311,35 @@ bool StorageManager::loadEvents() {
     return true;
 }
 
+namespace {
+std::string serializeEventLine(const EventRecord& e) {
+    json::Builder jb(192);
+    jb.beginObject();
+    jb.keyValue("id", e.id);
+    jb.keyValue("ts", e.ts);
+    jb.keyValue("drawer_id", e.drawer_id);
+    jb.keyValue("type", e.type);
+    jb.keyValue("source", e.source);
+    jb.keyValue("detail", e.detail);
+    if (e.item_id.empty()) jb.keyNull("item_id");
+    else jb.keyValue("item_id", e.item_id);
+    jb.keyValue("delta_g", static_cast<double>(e.delta_g), 2);
+    jb.keyValue("delta_qty", static_cast<int>(e.delta_qty));
+    jb.endObject();
+    std::string line = jb.str();
+    line.push_back('\n');
+    return line;
+}
+}  // namespace
+
 bool StorageManager::rewriteEventsFile() {
-    std::string out;
-    out.reserve(events_.size() * 140);
-    for (const auto& e : events_) {
-        json::Builder jb(192);
-        jb.beginObject();
-        jb.keyValue("id", e.id);
-        jb.keyValue("ts", e.ts);
-        jb.keyValue("drawer_id", e.drawer_id);
-        jb.keyValue("type", e.type);
-        jb.keyValue("source", e.source);
-        jb.keyValue("detail", e.detail);
-        if (e.item_id.empty()) jb.keyNull("item_id");
-        else jb.keyValue("item_id", e.item_id);
-        jb.keyValue("delta_g", static_cast<double>(e.delta_g), 2);
-        jb.keyValue("delta_qty", static_cast<int>(e.delta_qty));
-        jb.endObject();
-        out += jb.str();
-        out.push_back('\n');
-    }
-    return fs_.writeTextAtomic(EVENTS_PATH, out);
+    return fs_.writeStreamAtomic(EVENTS_PATH, [this](const IFileStore::StreamSink& sink) -> bool {
+        for (const auto& e : events_) {
+            std::string line = serializeEventLine(e);
+            if (!sink(line.data(), line.size())) return false;
+        }
+        return true;
+    });
 }
 
 bool StorageManager::appendEvent(const EventRecord& evt) {
@@ -345,6 +353,11 @@ bool StorageManager::appendEvent(const EventRecord& evt) {
     if (events_.size() > storage_limits::MAX_EVENTS) {
         size_t drop = events_.size() - storage_limits::MAX_EVENTS;
         events_.erase(events_.begin(), events_.begin() + static_cast<ptrdiff_t>(drop));
+        return rewriteEventsFile();
+    }
+    if (fs_.exists(EVENTS_PATH)) {
+        std::string line = serializeEventLine(events_.back());
+        return fs_.appendText(EVENTS_PATH, line);
     }
     return rewriteEventsFile();
 }

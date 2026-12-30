@@ -144,6 +144,58 @@ bool EspLittleFsStore::writeBinaryAtomic(const std::string& path, const uint8_t*
     return true;
 }
 
+bool EspLittleFsStore::appendText(const std::string& path, const std::string& content) {
+    if (!mounted_) return false;
+    if (content.empty()) return true;
+    uint64_t free_bytes = totalBytes() > usedBytes() ? (totalBytes() - usedBytes()) : 0;
+    if (content.size() + 4096 > free_bytes) {
+        return false;
+    }
+    File f = LittleFS.open(path.c_str(), FILE_APPEND);
+    if (!f) return false;
+    size_t written = f.write(reinterpret_cast<const uint8_t*>(content.data()), content.size());
+    f.flush();
+    f.close();
+    return written == content.size();
+}
+
+bool EspLittleFsStore::writeStreamAtomic(const std::string& path,
+                                         const std::function<bool(const StreamSink&)>& producer) {
+    if (!mounted_) return false;
+    std::string tmp_path = path + ".tmp";
+    File f = LittleFS.open(tmp_path.c_str(), FILE_WRITE);
+    if (!f) return false;
+
+    bool ok = true;
+    StreamSink sink = [&f, &ok](const char* data, size_t len) -> bool {
+        if (!ok) return false;
+        if (len == 0) return true;
+        size_t written = f.write(reinterpret_cast<const uint8_t*>(data), len);
+        if (written != len) {
+            ok = false;
+            return false;
+        }
+        return true;
+    };
+
+    if (!producer(sink) || !ok) {
+        f.close();
+        LittleFS.remove(tmp_path.c_str());
+        return false;
+    }
+
+    f.flush();
+    f.close();
+    if (LittleFS.exists(path.c_str())) {
+        LittleFS.remove(path.c_str());
+    }
+    if (!LittleFS.rename(tmp_path.c_str(), path.c_str())) {
+        LittleFS.remove(tmp_path.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool EspLittleFsStore::readBinary(const std::string& path, std::vector<uint8_t>& out) {
     if (!mounted_) return false;
     File f = LittleFS.open(path.c_str(), FILE_READ);
@@ -244,6 +296,61 @@ bool HostFileStore::writeBinaryAtomic(const std::string& path, const uint8_t* da
         if (!ofs) return false;
         if (len > 0) {
             ofs.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+        }
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            fs::remove(tmp);
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, dst, ec);
+    if (ec) {
+        fs::remove(dst, ec);
+        ec.clear();
+        fs::rename(tmp, dst, ec);
+    }
+    return !ec;
+}
+
+bool HostFileStore::appendText(const std::string& path, const std::string& content) {
+    if (content.empty()) return true;
+    if (usedBytes() + content.size() > quota_bytes_) {
+        return false;
+    }
+    std::string dst = mapPath(path);
+    fs::create_directories(fs::path(dst).parent_path());
+    std::ofstream ofs(dst, std::ios::binary | std::ios::app);
+    if (!ofs) return false;
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    ofs.flush();
+    return ofs.good();
+}
+
+bool HostFileStore::writeStreamAtomic(const std::string& path,
+                                      const std::function<bool(const StreamSink&)>& producer) {
+    std::string dst = mapPath(path);
+    fs::create_directories(fs::path(dst).parent_path());
+    std::string tmp = dst + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        bool ok = true;
+        StreamSink sink = [&ofs, &ok](const char* data, size_t len) -> bool {
+            if (!ok) return false;
+            if (len == 0) return true;
+            ofs.write(data, static_cast<std::streamsize>(len));
+            if (!ofs.good()) {
+                ok = false;
+                return false;
+            }
+            return true;
+        };
+        if (!producer(sink) || !ok) {
+            ofs.close();
+            fs::remove(tmp);
+            return false;
         }
         ofs.flush();
         if (!ofs.good()) {

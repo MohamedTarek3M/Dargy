@@ -3,6 +3,7 @@
 #include "app_config.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -59,6 +60,25 @@ public:
     virtual uint64_t totalBytes() = 0;
     virtual uint64_t usedBytes() = 0;
     virtual void cleanupTempFiles(const std::string& root_dir) = 0;
+
+    virtual bool appendText(const std::string& path, const std::string& content) {
+        std::string existing;
+        readText(path, existing);
+        existing += content;
+        return writeTextAtomic(path, existing);
+    }
+
+    using StreamSink = std::function<bool(const char* data, size_t len)>;
+    virtual bool writeStreamAtomic(const std::string& path,
+                                   const std::function<bool(const StreamSink&)>& producer) {
+        std::string buf;
+        StreamSink sink = [&buf](const char* data, size_t len) -> bool {
+            buf.append(data, len);
+            return true;
+        };
+        if (!producer(sink)) return false;
+        return writeTextAtomic(path, buf);
+    }
 };
 
 class ConfigManager {
