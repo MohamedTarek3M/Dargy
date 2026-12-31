@@ -84,3 +84,11 @@ Then open `http://127.0.0.1:8090` in your browser. All values are explicitly fla
 
 - **Upload Firmware (Main ESP32 + ESP32-CAM USB / Wireless OTA):** double-click [upload_firmware.bat](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/upload_firmware.bat)
 - **Run Hybrid Laptop Hub (Sim or ESP32 bridge):** double-click [run_dargy.bat](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/run_dargy.bat)
+
+---
+
+## License
+
+Copyright (c) 2026 Mohamed Tarek. **All Rights Reserved.**
+
+This project is proprietary and may not be copied, modified, distributed, or used without prior written permission. See [LICENSE](file:///c:/Users/Mohamed%20Tarek/Documents/GitHub/Smart-Storage-and-Inventory-Management-System-Project/LICENSE) for details.
